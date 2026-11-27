@@ -8,7 +8,7 @@ import numpy as np
 
 from . import expr as E
 from .data import Data
-from .errors import StataError, ExitDo
+from .errors import StataError, ExitDo, BreakLoop, ContinueLoop
 from .fmt import fmt_num, num_to_macro, display_num
 from .syntax import split_top, find_top, unquote, find_cq_end
 
@@ -326,6 +326,11 @@ class Interp:
             old = self.locals.get(nm, '')
             self.locals[nm] = num_to_macro(self._macro_num(nm) + 1)
             return old
+        m = re.match(r'^([er])\((\w+)\)$', name)
+        if m:
+            # `r(p1)' / `e(N)' expand to the stored result
+            v = self.get_return(m.group(1), m.group(2))
+            return v if isinstance(v, str) else num_to_macro(v)
         return self.locals.get(name, '')
 
     def _macro_num(self, nm):
@@ -392,6 +397,17 @@ class Interp:
         if m:
             v = self.get_return(s[0], m.group(1))
             return v if isinstance(v, str) else num_to_macro(v)
+        m = re.match(r'^(?:display|displa|displ|disp|dis|di)\b(.*)$', s, re.S)
+        if m:
+            # local x : display %fmt exp  -> the text display would print, without the newline
+            old_out, old_q, old_n = self.out, self.quiet, self.noisy
+            self.out, self.quiet, self.noisy = Output(), 0, 0
+            try:
+                COMMANDS['display'](self, 'display', m.group(1), None)
+                txt = self.out.text()
+            finally:
+                self.out, self.quiet, self.noisy = old_out, old_q, old_n
+            return txt[:-1] if txt.endswith('\n') else txt
         raise StataError(f'extended macro function not supported: {s}', 198)
 
     # ---------------- returns
@@ -776,6 +792,22 @@ class Interp:
                 finally:
                     self.quiet -= 1
             return after
+        if re.match(r'^(capture|captur|captu|capt|cap)\s+(noisily|noisil|noisi|nois|noi)\s*:?\s*$', header):
+            # capture noisily { }: show output and the error message, but do not stop the do-file
+            # (this block used to be skipped entirely)
+            # output on again for this block, while a nested quietly still silences its own command
+            old_q, old_n = self.quiet, self.noisy
+            self.quiet, self.noisy = 0, 0
+            try:
+                self.exec_block(lines, i + 1, j)
+                self.rc = 0
+            except StataError as e:
+                self.err(e.msg + '\n')
+                self.out.write(f'r({e.rc});\n', 'err')
+                self.rc = e.rc
+            finally:
+                self.quiet, self.noisy = old_q, old_n
+            return after
         hx = self.expand(header)
         word = hx.split(None, 1)[0] if hx.split() else ''
         if word in ('foreach',):
@@ -793,9 +825,11 @@ class Interp:
                     break
                 self.loop_depth += 1
                 try:
-                    self.exec_block(lines, i + 1, j)
+                    go_on = self.loop_body(lines, i + 1, j)
                 finally:
                     self.loop_depth -= 1
+                if not go_on:
+                    break
                 guard += 1
                 if guard > 1000000:
                     raise StataError('infinite loop', 198)
@@ -880,9 +914,20 @@ class Interp:
         try:
             for it in items:
                 self.locals[name] = it
-                self.exec_block(lines, a, b)
+                if not self.loop_body(lines, a, b):
+                    break
         finally:
             self.loop_depth -= 1
+
+    def loop_body(self, lines, a, b):
+        """Run one loop iteration. Returns False when `continue, break` ends the loop."""
+        try:
+            self.exec_block(lines, a, b)
+        except ContinueLoop:
+            return True
+        except BreakLoop:
+            return False
+        return True
 
     def do_forvalues(self, hx, lines, a, b):
         m = re.match(r'^\w+\s+(\w+)\s*=\s*(.+)$', hx)
@@ -895,7 +940,8 @@ class Interp:
         try:
             for v in vals:
                 self.locals[m.group(1)] = num_to_macro(v)
-                self.exec_block(lines, a, b)
+                if not self.loop_body(lines, a, b):
+                    break
         finally:
             self.loop_depth -= 1
 
@@ -933,6 +979,8 @@ class Interp:
                     self.rc = 0
                 except StataError as e:
                     self.rc = e.rc
+                except (ContinueLoop, BreakLoop, ExitDo):
+                    raise
                 except Exception:  # noqa: BLE001
                     self.rc = 198
                 finally:
@@ -976,8 +1024,17 @@ class Interp:
                 c = c[0] if len(c) else 0
             if c != 0:
                 self.dispatch(rest, by)
+            self.if_taken = c != 0
             return
-        if s.startswith('else'):
+        if re.match(r'^else\b', s):
+            # one-line else / else if: runs only when the preceding one-line if chain was not taken
+            rest = s[4:].strip()
+            if getattr(self, 'if_taken', True):
+                return
+            if rest.startswith('if ') or rest.startswith('if('):
+                return self.dispatch(rest, by)
+            self.dispatch(rest, by)
+            self.if_taken = True
             return
         m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)(.*)$', s, re.S)
         if not m:
@@ -1098,4 +1155,4 @@ def canon_coef(name):
 
 
 def load_commands():
-    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models  # noqa: F401
+    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table  # noqa: F401

@@ -707,6 +707,8 @@ def _draw_plot(ip, fig, ptxt, idx):
         return _draw_plot(ip, fig, body, idx)
     if typ == 'sc':
         typ = 'scatter'
+    if typ in ('hist', 'histo', 'histog', 'histogr', 'histogra'):
+        typ = 'histogram'
     if typ not in TW_TYPES:
         # implied scatter: "y x"
         body = ptxt

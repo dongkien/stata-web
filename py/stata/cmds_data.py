@@ -788,7 +788,8 @@ def _stata_name(raw, used, k, case):
     return nm
 
 
-def _frame_to_data(ip, df, names_from, case, allstring=False):
+def _frame_to_data(ip, df, names_from, case, allstring=False, strcols=()):
+    """strcols: 0-based column positions kept as strings (import delimited, stringcols(numlist))."""
     import pandas as pd
     d = Data()
     d.n = len(df)
@@ -800,7 +801,7 @@ def _frame_to_data(ip, df, names_from, case, allstring=False):
         col = df[c]
         num = pd.to_numeric(col, errors='coerce')
         nonnull = col.notna() & (col.astype(str).str.strip() != '')
-        if allstring or (nonnull.sum() and num[nonnull].isna().any()):
+        if allstring or k in strcols or (nonnull.sum() and num[nonnull].isna().any()):
             vals = np.array(['' if (x is None or (isinstance(x, float) and np.isnan(x))) else str(x) for x in col], dtype=object)
             d.add_var(nm, vals, 'str%d' % max(1, max((len(s_) for s_ in vals), default=1)))
         else:
@@ -887,7 +888,12 @@ def cmd_import(ip, cmd, rest, by):
             df = df.iloc[(int(a_) - 2 if a_ else 0):(int(b_) - 1 if b_ else None)]
         df = df.replace({'': None, 'NA': None, '.': None})
         case = (o.get('case') or 'lower').strip()
-        d = _frame_to_data(ip, df, names, case, allstring=o.has('stringcols') and o.get('stringcols') == '_all')
+        sc = (o.get('stringcols') or '').strip()
+        strcols = ()
+        if sc and sc != '_all':
+            # stringcols(3) / stringcols(1 3/5): 1-based column numbers (previously ignored)
+            strcols = {int(x) - 1 for x in parse_numlist(sc)}
+        d = _frame_to_data(ip, df, names, case, allstring=sc == '_all', strcols=strcols)
     else:
         raise StataError(f'import {kind} not supported', 198)
     if ip.data.n and not o.has('clear') and False:

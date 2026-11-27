@@ -12,4 +12,8 @@ class ExitDo(Exception):
 
 
 class BreakLoop(Exception):
-    pass
+    """`continue, break` inside a loop."""
+
+
+class ContinueLoop(Exception):
+    """`continue` inside a loop: skip to the next iteration."""

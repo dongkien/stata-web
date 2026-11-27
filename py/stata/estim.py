@@ -6,7 +6,7 @@ import numpy as np
 from scipy import stats as sps
 
 from . import expr as E
-from .design import build_design, mark_collinear, coef_table, right_lines, Col
+from .design import build_design, mark_collinear, coef_table, right_lines, Col, expand_plain
 from .errors import StataError
 from .fmt import g_fmt, fmt_num, comma_int, abbrev, num_to_macro
 from .interp import command, alias, canon_coef
@@ -373,7 +373,7 @@ def _predict_linear(ip, est, kind, override=None):
         xb += bmap['_cons']
     # missing where any regressor missing
     miss = np.zeros(d.n, dtype=bool)
-    for t in parse_terms(toks):
+    for t in parse_terms(expand_plain(d, toks)):
         for c in t:
             v = d.resolve(c.var)
             if c.tsop:
@@ -395,7 +395,7 @@ def _predict_linear(ip, est, kind, override=None):
 def _store_rhs(est, toks, cols, d):
     est['rhs_tokens'] = toks
     levels = {}
-    for t in parse_terms(toks):
+    for t in parse_terms(expand_plain(d, toks)):
         for c in t:
             if c.kind == 'i':
                 v = d.resolve(c.var)
@@ -1727,12 +1727,22 @@ def cmd_logit(ip, cmd, rest, by):
 
 
 # ================================================================ test / testparm / lincom
-def _parse_lincomb(ip, s, names):
-    """Parse 'a + b - 2*c' into a coefficient vector R."""
+def _parse_lincomb(ip, s, names, with_const=False):
+    """Parse 'a + b - 2*c' into a coefficient vector R; with_const also returns the numeric constant
+    (lincom hoc - 0.3)."""
     s = s.replace(' ', '')
-    terms = re.findall(r'([+-]?)([^+-]+)', s)
+    terms = re.findall(r'([+-]?)((?:\d+\.?\d*|\.\d+)[eE][+-]?\d+|[^+-]+)', s)
     R = np.zeros(len(names))
+    const = 0.0
     for sign, t in terms:
+        try:
+            v = float(t)
+            if not with_const:
+                raise StataError(f'{t} not found', 111)
+            const += -v if sign == '-' else v
+            continue
+        except ValueError:
+            pass
         coef = 1.0
         if '*' in t:
             a, bnm = t.split('*', 1)
@@ -1748,7 +1758,7 @@ def _parse_lincomb(ip, s, names):
         if key is None:
             raise StataError(f'{t} not found', 111)
         R[names.index(key)] += (-coef if sign == '-' else coef)
-    return R
+    return (R, const) if with_const else R
 
 
 @command('test')
@@ -1833,12 +1843,36 @@ def cmd_testparm(ip, cmd, rest, by):
     names = est['names']
     info = est.get('colinfo')
     toks = split_top(rest.split(',')[0])
-    terms = parse_terms(toks)
     d = ip.data
-    want = set()
-    for t in terms:
-        key = '#'.join(sorted(d.resolve(c.var) for c in t))
-        want.add(key)
+    toks = expand_plain(d, toks)
+
+    def comp(part):
+        # 'i.nu' / 'c.hoc' / 'hoc' -> (None, var); '1.nu' / '1bn.nu' -> ('1', var)
+        m = re.match(r'^(\d+)[a-z]*\.(.+)$', part)
+        if m:
+            return (m.group(1), d.resolve(m.group(2)))
+        return (None, d.resolve(re.sub(r'^(?:i|c|ibn|ib\d+|ib\([^)]*\)|[LDF]\d*)\.', '', part)))
+    want = []
+    for tok in toks:
+        if '##' in tok:
+            for t in parse_terms([tok]):
+                want.append([(None, d.resolve(c.var)) for c in t])
+        else:
+            want.append([comp(p_) for p_ in tok.split('#')])
+
+    def coef_parts(nm):
+        out = []
+        for p_ in nm.split('#'):
+            m = re.match(r'^(\d+)[a-z]*\.(.+)$', p_)
+            out.append((m.group(1), m.group(2)) if m else (None, re.sub(r'^[a-z]+\.', '', p_)))
+        return sorted(out, key=lambda x: x[1])
+
+    def matches(pat, nm):
+        cp = coef_parts(nm)
+        if len(cp) != len(pat):
+            return False
+        pat_s = sorted(pat, key=lambda x: x[1])
+        return all(pv == cv and (pl is None or pl == cl) for (pl, pv), (cl, cv) in zip(pat_s, cp))
     rows, labels = [], []
     for j, nm in enumerate(names):
         if nm == '_cons':
@@ -1846,9 +1880,7 @@ def cmd_testparm(ip, cmd, rest, by):
         ci = info[j] if info else None
         if ci is not None and (ci.base or ci.omitted):
             continue
-        parts = nm.split('#')
-        vs = '#'.join(sorted(re.sub(r'^.*\.', '', p_) for p_ in parts))
-        if vs in want:
+        if any(matches(pat, nm) for pat in want):
             R = np.zeros(len(names))
             R[j] = 1
             rows.append(R)
@@ -1862,12 +1894,17 @@ def cmd_testparm(ip, cmd, rest, by):
 def cmd_lincom(ip, cmd, rest, by):
     est = ip.est
     s = rest.split(',')[0]
-    R = _parse_lincomb(ip, s, est['names'])
-    val = float(R @ est['b'])
+    R, const = _parse_lincomb(ip, s, est['names'], with_const=True)
+    val = float(R @ est['b']) + const
     se = math.sqrt(float(R @ est['V'] @ R))
     e2 = {'names': ['(1)'], 'b': np.array([val]), 'V': np.array([[se * se]]), 'colinfo': None,
           'df_r': est.get('df_r'), 'depvar': est.get('depvar', '')}
-    ip.txt(f'\n ( 1)  {s.strip()} = 0\n\n')
+    if const:
+        # Stata moves the constant to the right-hand side: ( 1)  hoc = .3
+        lhs = re.sub(r'\s*[+-]\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$', '', s.strip())
+        ip.txt(f'\n ( 1)  {lhs} = {g_fmt(-const).strip()}\n\n')
+    else:
+        ip.txt(f'\n ( 1)  {s.strip()} = 0\n\n')
     coef_table(ip, e2, est.get('stat', 't'))
     ip.set_r(scalars={'estimate': val, 'se': se})
 
@@ -1935,6 +1972,8 @@ def cmd_estat(ip, cmd, rest, by):
         return _estat_overid(ip)
     if sub.startswith('hett'):
         return _estat_hettest(ip)
+    if sub.startswith('imt'):
+        return _estat_imtest(ip, p.opts.has('white'))
     if sub.startswith('ovt'):
         return _estat_ovtest(ip)
     if sub.startswith('vif'):
@@ -2025,6 +2064,71 @@ def _estat_hettest(ip):
     ip.set_r(scalars={'chi2': chi2, 'df': 1, 'p': pv})
 
 
+def _estat_imtest(ip, white):
+    """estat imtest [, white]: White's test and Cameron & Trivedi's decomposition (as imtest.ado)."""
+    est = ip.est
+    f = est.get('fit')
+    if f is None or est.get('cmd') != 'regress':
+        raise StataError('imtest is only possible after regress', 301)
+    if f.vce == 'cluster':
+        raise StataError('imtest does not support cluster()', 498)
+    d = ip.data
+    cols = [c for j, c in enumerate(f.info) if c.kind != 'cons' and c.values is not None
+            and not getattr(c, 'base', False) and j in f.active]
+    if not cols:
+        ip.txt('(imtest not allowed without covariates)\n')
+        return
+    X = np.column_stack([c.values[f.mask].astype(float) for c in cols])
+    e = f.e
+    n = len(e)
+    Xc = X - X.mean(axis=0)
+    prods = [Xc[:, i] * Xc[:, j] for i in range(X.shape[1]) for j in range(i + 1)]
+    Z = np.column_stack([X] + prods)
+
+    def aux(y, R):
+        """regress y on R (+ constant): returns (rss, r2, df_m)."""
+        M = np.column_stack([R, np.ones(n)]) if R is not None else np.ones((n, 1))
+        bb, _, rank, _ = np.linalg.lstsq(M, y, rcond=None)
+        r = y - M @ bb
+        rss = float(r @ r)
+        tss = float(np.sum((y - y.mean()) ** 2))
+        return rss, (1 - rss / tss if tss > 0 else 0.0), rank - 1
+    s2 = f.rss / n
+    out = {}
+    if white:
+        _, r2, dfw = aux(e ** 2, Z)
+        out.update({'chi2': n * r2, 'df': dfw, 'p': sps.chi2.sf(n * r2, dfw)})
+    yh = e ** 2 - s2
+    rss, _, dfh = aux(yh, Z)
+    ch = n * (1 - rss / float(yh @ yh))
+    ys = e ** 3 - 3 * s2 * e
+    rss, _, dfs = aux(ys, X)
+    cs = n * (1 - rss / float(ys @ ys))
+    yk = e ** 4 - 6 * s2 * e ** 2 + 3 * s2 * s2
+    rss, _, _ = aux(yk, None)
+    ck = n * (1 - rss / float(yk @ yk))
+    out.update({'chi2_h': ch, 'df_h': dfh, 'chi2_s': cs, 'df_s': dfs, 'chi2_k': ck, 'df_k': 1,
+                'chi2_t': ch + cs + ck, 'df_t': dfh + dfs + 1})
+    if white:
+        ip.txt("\nWhite's test\nH0: Homoskedasticity\nHa: Unrestricted heteroskedasticity\n\n")
+        ip.txt(f'{"chi2(" + str(out["df"]) + ")":>11} = ')
+        ip.res(f'{out["chi2"]:7.2f}\n')
+        ip.txt('Prob > chi2 = ')
+        ip.res(f'{out["p"]:7.4f}\n')
+    ip.txt("\nCameron & Trivedi's decomposition of IM-test\n\n")
+    ip.txt('-' * 21 + '+' + '-' * 28 + '\n')
+    ip.txt(f'{"Source":>20} |       chi2     df         p\n')
+    ip.txt('-' * 21 + '+' + '-' * 28 + '\n')
+    for lab, k in (('Heteroskedasticity', 'h'), ('Skewness', 's'), ('Kurtosis', 'k')):
+        ip.txt(f'{lab:>20} |')
+        ip.res(f'{out["chi2_" + k]:11.2f}{out["df_" + k]:7.0f}{sps.chi2.sf(out["chi2_" + k], out["df_" + k]):10.4f}\n')
+    ip.txt('-' * 21 + '+' + '-' * 28 + '\n')
+    ip.txt(f'{"Total":>20} |')
+    ip.res(f'{out["chi2_t"]:11.2f}{out["df_t"]:7.0f}{sps.chi2.sf(out["chi2_t"], out["df_t"]):10.4f}\n')
+    ip.txt('-' * 21 + '+' + '-' * 28 + '\n')
+    ip.set_r(scalars=out)
+
+
 def _estat_ovtest(ip):
     est = ip.est
     f = est.get('fit')
@@ -2110,7 +2214,54 @@ def cmd_margins(ip, cmd, rest, by):
         over_var = d.resolve(over_terms[0].replace('i.', ''))
         lv = est.get('levels', {}).get(over_var) or sorted(np.unique(d.cols[over_var][sample]).tolist())
         scen = [({over_var: np.full(d.n, l)}, l) for l in lv]
-    xvar = d.resolve(dydx) if dydx else None
+    # dydx(): one or more variables, dydx(*) / dydx(_all) = every regressor; factor variables give the
+    # discrete change from the base level (as Stata does)
+    rhs_terms = parse_terms(expand_plain(d, est['rhs_tokens']))
+    cont_vars, fac_vars = [], []
+    for t in rhs_terms:
+        for c in t:
+            v = d.resolve(c.var)
+            if c.kind == 'i':
+                if v not in fac_vars:
+                    fac_vars.append(v)
+            elif not c.tsop and v not in cont_vars:
+                cont_vars.append(v)
+    items = []   # (label, var, level or None)
+    if dydx:
+        for tok in split_top(dydx):
+            if tok in ('*', '_all'):
+                sel = [(v, None) for v in cont_vars if v not in fac_vars] + [(v, 'f') for v in fac_vars]
+            else:
+                isf = tok.startswith('i.')
+                v = d.resolve(tok[2:] if isf or tok.startswith('c.') else tok)
+                sel = [(v, 'f' if (isf or v in fac_vars) else None)]
+            for v, kind in sel:
+                if kind == 'f':
+                    lv = est.get('levels', {}).get(v) or sorted(np.unique(d.cols[v][sample]).tolist())
+                    base = next((l for l in lv if any(re.match(rf'^{re.escape(g_fmt(l).strip())}b[n]?\.{re.escape(v)}$', n)
+                                                      for n in names)), lv[0])
+                    for l in lv:
+                        if l != base:
+                            items.append((f'{g_fmt(l).strip()}.{v}', v, (l, base)))
+                elif not any(it[1] == v for it in items):
+                    items.append((v, v, None))
+    xvar = ' '.join(it[0] for it in items) if items else None
+    link = est.get('cmd') if est.get('cmd') in ('logit', 'probit') else None
+
+    def F(xb):
+        if link == 'logit':
+            return 1 / (1 + np.exp(-xb))
+        if link == 'probit':
+            return sps.norm.cdf(xb)
+        return xb
+
+    def f(xb):
+        if link == 'logit':
+            p_ = 1 / (1 + np.exp(-xb))
+            return p_ * (1 - p_)
+        if link == 'probit':
+            return sps.norm.pdf(xb)
+        return np.ones_like(xb)
     bmap = {canon_coef(n): i for i, n in enumerate(names)}
 
     def grad_rows(override):
@@ -2125,21 +2276,37 @@ def cmd_margins(ip, cmd, rest, by):
             G[:, bmap['_cons']] = 1.0
         return G
     results = []
-    for ov, lab in scen:
-        if xvar:
-            x0 = d.cols[xvar].astype(float)
-            h = 1e-4 * (np.nanstd(x0[sample]) + 1e-8)
-            ov1 = dict(ov)
-            ov2 = dict(ov)
-            ov1[xvar] = (ov.get(xvar, x0)) + h
-            ov2[xvar] = (ov.get(xvar, x0)) - h
-            Gd = (grad_rows(ov1) - grad_rows(ov2)) / (2 * h)
-        else:
-            Gd = grad_rows(ov)
-        g = Gd[sample].mean(axis=0)
-        val = float(g @ b)
-        se = math.sqrt(max(float(g @ V @ g), 0))
-        results.append((lab, val, se))
+
+    def contrast(ov1, ov2, h):
+        """mean of (F(G1 b) - F(G2 b)) / h and its gradient wrt b."""
+        G1, G2 = grad_rows(ov1)[sample], grad_rows(ov2)[sample]
+        x1, x2 = G1 @ b, G2 @ b
+        val_ = float(np.mean(F(x1) - F(x2)) / h)
+        g_ = ((f(x1)[:, None] * G1) - (f(x2)[:, None] * G2)).mean(axis=0) / h
+        return val_, g_
+    for it in (items or [None]):
+        for ov, lab in scen:
+            if it is None:
+                G = grad_rows(ov)[sample]
+                xb = G @ b
+                val = float(np.mean(F(xb)))
+                g = (f(xb)[:, None] * G).mean(axis=0)
+            elif it[2] is None:
+                xv = it[1]
+                x0 = d.cols[xv].astype(float)
+                h = 1e-4 * (np.nanstd(x0[sample]) + 1e-8)
+                ov1, ov2 = dict(ov), dict(ov)
+                ov1[xv] = ov.get(xv, x0) + h
+                ov2[xv] = ov.get(xv, x0) - h
+                val, g = contrast(ov1, ov2, 2 * h)
+            else:
+                lvl, base = it[2]
+                ov1, ov2 = dict(ov), dict(ov)
+                ov1[it[1]] = np.full(d.n, lvl)
+                ov2[it[1]] = np.full(d.n, base)
+                val, g = contrast(ov1, ov2, 1.0)
+            se = math.sqrt(max(float(g @ V @ g), 0))
+            results.append((lab, val, se, it[0] if it else None))
     stat = est.get('stat', 't')
     crit = sps.t.ppf(0.975, df_r) if stat == 't' and df_r else sps.norm.ppf(0.975)
     N = int(sample.sum())
@@ -2150,7 +2317,7 @@ def cmd_margins(ip, cmd, rest, by):
         ip.txt('Model VCE: Robust\n')
     else:
         ip.txt('Model VCE: OLS\n')
-    ip.txt('\nExpression: Linear prediction, predict()\n')
+    ip.txt(f'\nExpression: {"Pr(" + est.get("depvar", "") + ")" if link else "Linear prediction"}, predict()\n')
     if xvar:
         ip.txt(f'dy/dx wrt:  {xvar}\n')
     if at_list:
@@ -2161,27 +2328,31 @@ def cmd_margins(ip, cmd, rest, by):
     ip.txt(f'{"":>12} |{"Delta-method":>24}\n')
     ip.txt(f'{"":>12} |{"dy/dx" if xvar else "Margin":>11}   std. err.{"      t    P>|t|" if stat == "t" else "      z    P>|z|"}     [95% conf. interval]\n')
     ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
-    if xvar and (over_var or at_list):
-        ip.txt(f'{abbrev(xvar):<12} |\n')
-    if over_var:
-        ip.txt(f'{abbrev(over_var):>12} |\n')
-    if at_list and not over_var:
-        ip.txt(f'{"_at":>12} |\n')
     tab = []
-    for k, (lab, val, se) in enumerate(results, 1):
+    nsc = len(scen)
+    for k, (lab, val, se, itlab) in enumerate(results, 1):
+        if (k - 1) % nsc == 0:
+            if itlab and (over_var or at_list):
+                ip.txt(f'{abbrev(itlab):<12} |\n')
+            if over_var:
+                ip.txt(f'{abbrev(over_var):>12} |\n')
+            if at_list and not over_var:
+                ip.txt(f'{"_at":>12} |\n')
         if over_var:
             rl = d.value_text(over_var, lab) or g_fmt(lab)
             rl = f'{rl[:10]:>11} '
         elif at_list:
-            rl = f'{k:>11} '
+            rl = f'{(k - 1) % nsc + 1:>11} '
         else:
-            rl = abbrev(xvar, 12) if xvar else '_cons'
+            rl = abbrev(itlab, 12) if itlab else '_cons'
         t = val / se if se > 0 else np.nan
         pv = 2 * (sps.t.sf(abs(t), df_r) if stat == 't' and df_r else sps.norm.sf(abs(t)))
         ip.txt(f'{rl:>12} |')
         ip.res(f'{g_fmt(val, 9):>11}{g_fmt(se, 9):>11}{t:9.2f}{pv:8.3f}{g_fmt(val - crit * se, 9):>13}{g_fmt(val + crit * se, 9):>12}\n')
         tab.append((lab, val, se, val - crit * se, val + crit * se))
     ip.txt('-' * 78 + '\n')
+    if any(it[2] is not None for it in items):
+        ip.txt('Note: dy/dx for factor levels is the discrete change from the base level.\n')
     ip.margins_last = {'rows': tab, 'xvar': xvar, 'over': over_var, 'at': at_list,
                        'labels': [d.value_text(over_var, r[0]) or g_fmt(r[0]) for r in tab] if over_var else
                        ([g_fmt(v) for _, v in at_list] if at_list else [''])}

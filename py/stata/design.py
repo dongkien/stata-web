@@ -38,9 +38,23 @@ def _lvl(v):
     return num_to_macro(v)
 
 
+_RANGE_RE = re.compile(r'^[A-Za-z_]\w*-[A-Za-z_]\w*$')
+
+
+def expand_plain(d, tokens):
+    """Expand plain variable ranges (x1-x5) and wildcards (x*) in a varlist; factor terms pass through."""
+    out = []
+    for tok in tokens:
+        if '#' not in tok and '.' not in tok and (_RANGE_RE.match(tok) or '*' in tok or '?' in tok):
+            out.extend(d.expand_varlist([tok]))
+        else:
+            out.append(tok)
+    return out
+
+
 def term_vars(ip, d, tokens):
     """All variables referenced by a varlist (for sample marking)."""
-    terms = parse_terms(tokens)
+    terms = parse_terms(expand_plain(d, tokens))
     out = []
     for t in terms:
         for c in t:
@@ -50,7 +64,7 @@ def term_vars(ip, d, tokens):
 
 def build_design(ip, d, tokens, mask, override=None, levels_from=None, base_override=None):
     """Return (list[Col], mask) ; mask is updated for missing values."""
-    terms = parse_terms(tokens)
+    terms = parse_terms(expand_plain(d, tokens))
     mask = mask.copy()
     compvals = {}
     for t in terms:

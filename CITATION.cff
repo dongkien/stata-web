@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "Khi dùng Stata Web, xin trích dẫn tác giả bản gốc như dưới đây."
+title: "Stata Web: mô phỏng Stata trong trình duyệt cho giảng dạy suy diễn nhân quả"
+type: software
+authors:
+  - name: "Bùi Đức Thịnh"
+repository-code: "https://github.com/buiducthinh4869/stata-web"
+url: "https://buiducthinh4869.github.io/stata-web/"
+date-released: "2026-11-25"
+keywords:
+  - Stata
+  - Pyodide
+  - causal inference
+  - teaching

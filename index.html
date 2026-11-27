@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stata Web — mô phỏng Stata cho suy diễn nhân quả</title>
-<link rel="stylesheet" href="style.css?v=20261127185003">
+<link rel="stylesheet" href="style.css?v=20261127232928">
 </head>
 <body>
 <nav class="menubar" id="menubar"></nav>
 <header class="topbar">
-  <div class="brand"><span class="logo">S</span> Stata&nbsp;Web <span class="sub">mô phỏng Stata trong trình duyệt</span></div>
+  <div class="brand"><span class="logo">S</span> Stata&nbsp;Web <span class="sub">mô phỏng Stata trong trình duyệt · ý tưởng và bản gốc: <a href="https://github.com/buiducthinh4869/stata-web" target="_blank" rel="noopener">Bùi Đức Thịnh</a></span></div>
   <div class="tools">
     <button id="btnMount" title="Chọn một thư mục trên máy làm thư mục làm việc (Chrome/Edge)">📁 Mở thư mục làm việc</button>
     <label class="btn" title="Tải file .dta / .csv / .xlsx / .do từ máy lên">⬆ Tải file lên<input type="file" id="fileUp" multiple hidden></label>
@@ -89,14 +89,15 @@
     <li>Trình duyệt khác: kéo thả file vào trang hoặc dùng <b>Tải file lên</b>; tải kết quả bằng nút ⬇ trong Files hoặc <b>Tải tất cả</b>.</li>
     <li>Đường dẫn Windows trong do-file (vd. <code>D:\...\data.dta</code>) tự quy về file cùng tên trong thư mục làm việc.</li>
     <li>Dữ liệu chỉ xử lý trong trình duyệt của bạn, không gửi đi đâu.</li>
-    <li>Hỗ trợ các lệnh trong bộ do-file mẫu: RCT, IV (ivregress, ivreg2), DID (xtreg, reghdfe, didregress, csdid, sdid), PSM (psmatch2, teffects, kmatch), RDD (rdrobust, rdplot, rddensity), SCM (synth2), cùng lệnh dữ liệu, bảng (esttab, outreg2) và đồ thị.</li>
+    <li>Hỗ trợ các lệnh trong bộ do-file mẫu: RCT, IV (ivregress, ivreg2), DID (xtreg, reghdfe, didregress, csdid, sdid, bacondecomp, did_imputation), PSM (psmatch2, teffects, kmatch), RDD (rdrobust, rdplot, rddensity), SCM (synth, synth2, synth_runner), độ vững (psacalc, ddml), cùng lệnh dữ liệu, bảng (esttab, outreg2) và đồ thị.</li>
     <li>Lưu ý: số ngẫu nhiên (<code>rnormal</code>, <code>runiform</code>) không trùng chuỗi của Stata, nên dữ liệu mô phỏng cho kết quả gần nhưng không giống hệt Stata.</li>
+    <li><b>Nguồn gốc:</b> ý tưởng và bản gốc Stata Web do <a href="https://github.com/buiducthinh4869/stata-web" target="_blank" rel="noopener">Bùi Đức Thịnh</a> xây dựng (11/2026). Bản này phát triển tiếp từ bản gốc với sự đồng ý của tác giả, bổ sung do-file học phần QLY802 và các lệnh bacondecomp, did_imputation, synth_runner, ddml, psacalc. Khi dùng hoặc trích dẫn, xin ghi công tác giả bản gốc.</li>
   </ul>
   <button onclick="this.closest('dialog').close()">Đóng</button>
 </dialog>
 <div id="drop" class="drop">Thả file vào đây để tải lên thư mục làm việc</div>
-<script>window.APP_V="20261127185003";</script>
-<script src="edit.js?v=20261127185003"></script>
-<script src="app.js?v=20261127185003"></script>
+<script>window.APP_V="20261127232928";</script>
+<script src="edit.js?v=20261127232928"></script>
+<script src="app.js?v=20261127232928"></script>
 </body>
 </html>

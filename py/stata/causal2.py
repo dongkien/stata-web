@@ -34,11 +34,28 @@ def _simplex_ls(A, b, Vd=None):
     lam = 1e4 * scale
     A2 = np.vstack([A, lam * np.ones((1, A.shape[1]))])
     b2 = np.concatenate([b, [lam]])
-    w, _ = nnls(A2, b2, maxiter=5000)
+    try:
+        w, _ = nnls(A2, b2, maxiter=5000)
+    except RuntimeError:
+        # scipy 1.12-1.14 (the Pyodide build) nnls can stop at maxiter on this penalised problem:
+        # solve the simplex-constrained least squares directly instead
+        w = _simplex_slsqp(A, b)
     s_ = w.sum()
     if s_ > 0:
         w = w / s_
     return w
+
+
+def _simplex_slsqp(A, b):
+    """min ||A w - b||^2 s.t. w >= 0, sum w = 1 (SLSQP), used when nnls fails."""
+    J = A.shape[1]
+    G = A.T @ A
+    g = A.T @ b
+    r = spo.minimize(lambda w: float(w @ G @ w - 2 * g @ w), np.full(J, 1.0 / J),
+                     jac=lambda w: 2 * (G @ w - g), method='SLSQP', bounds=[(0, 1)] * J,
+                     constraints=[{'type': 'eq', 'fun': lambda w: w.sum() - 1, 'jac': lambda w: np.ones(J)}],
+                     options={'maxiter': 1000, 'ftol': 1e-14})
+    return np.maximum(r.x, 0)
 
 
 class SynthResult:
@@ -262,6 +279,16 @@ def cmd_synth2(ip, cmd, rest, by):
     P = E.Matrix(np.column_stack([times, res.y_tr, res.y_syn, res.gap]), [g_fmt(t) for t in times],
                  ['time', 'actual', 'synthetic', 'effect'])
     mats = {'U_wt': U, 'V_wt': Vm, 'bal': B, 'pred': P}
+    # matrices with the names the SSC -synth- package posts (used by do-files: e(Y_treated) - e(Y_synthetic))
+    tnames = [g_fmt(t).strip() for t in times]
+    mats['Y_treated'] = E.Matrix(res.y_tr.reshape(-1, 1), tnames, [res.yv])
+    mats['Y_synthetic'] = E.Matrix(res.y_syn.reshape(-1, 1), tnames, [res.yv])
+    mats['W_weights'] = E.Matrix(np.column_stack([[units[j] for j in res.donors], res.w]),
+                                 [g_fmt(units[j]).strip() for j in res.donors], ['_Co_Number', '_W_Weight'])
+    mats['RMSPE'] = E.Matrix(np.array([[res.rmspe]]), ['RMSPE'], ['RMSPE'])
+    keep = p.opts.get('keep')
+    if keep:
+        _synth_keep(ip, keep, res, units, times)
     # ----- placebo / loo
     if placebo:
         _synth_placebo(ip, d, p, res, trunit, trperiod, placebo, e_sc, mats)
@@ -274,6 +301,31 @@ def cmd_synth2(ip, cmd, rest, by):
                        'matrices': mats})
     if show_fig:
         _synth_figs(ip, d, p, res, trperiod, trlab)
+
+
+def _synth_keep(ip, spec, res, units, times):
+    """synth ..., keep(file [, replace]): save _Co_Number _W_Weight _Y_treated _Y_synthetic _time."""
+    import os
+    from .data import Data, write_dta
+    parts = [x.strip() for x in spec.split(',')]
+    fn = unquote(parts[0])
+    path = ip.path(fn, ext='.dta')
+    if os.path.exists(path) and 'replace' not in parts[1:]:
+        raise StataError(f'file {fn} already exists', 602)
+    n = max(len(res.donors), len(times))
+
+    def pad(v):
+        out = np.full(n, np.nan)
+        out[:len(v)] = v
+        return out
+    kd = Data()
+    kd.n = n
+    kd.add_var('_Co_Number', pad([units[j] for j in res.donors]), 'double')
+    kd.add_var('_W_Weight', pad(res.w), 'double')
+    kd.add_var('_Y_treated', pad(res.y_tr), 'double')
+    kd.add_var('_Y_synthetic', pad(res.y_syn), 'double')
+    kd.add_var('_time', pad(times), 'double')
+    write_dta(kd, path)
 
 
 def _synth_figs(ip, d, p, res, trperiod, trlab):
@@ -401,7 +453,12 @@ def _synth_loo(ip, d, p, res, trunit, trperiod):
 def cmd_csdid(ip, cmd, rest, by):
     p = parse_command(rest)
     d = ip.data
-    yv = d.resolve(split_top(p.body)[0])
+    toks = split_top(p.body)
+    yv = d.resolve(toks[0])
+    if len(toks) > 1:
+        # covariates are not implemented: say so instead of silently returning the unconditional estimate
+        ip.err(f'note: Stata Web chưa hỗ trợ biến kiểm soát trong csdid; bỏ qua {" ".join(toks[1:])}, '
+               'kết quả là ước lượng không điều kiện.\n')
     iv = d.resolve(p.opts.get('ivar'))
     tv = d.resolve(p.opts.get('time'))
     gv = d.resolve(p.opts.get('gvar'))
@@ -581,6 +638,25 @@ def _csdid_estat(ip, sub, p):
     _cs_table(ip, names, b, V)
     ip.set_r(matrices={'b': E.Matrix(b.reshape(1, -1), ['y1'], names), 'V': E.Matrix(V, names, names),
                        'table': E.Matrix(np.vstack([b, np.sqrt(np.diag(V))]), ['b', 'se'], names)})
+    if p is not None and p.opts.has('post'):
+        # estat ..., post: the aggregation becomes the active estimation (for estimates store / esttab)
+        post = {'names': names, 'b': b, 'V': V, 'colinfo': None, 'df_r': None, 'depvar': est.get('depvar', ''),
+                'sample': est.get('sample'), 'cmd': 'csdid', 'stat': 'z',
+                'scalars': {'N': est['scalars'].get('N')},
+                'macros': {'cmd': 'csdid', 'depvar': est.get('depvar', ''), 'agg': sub}}
+        post['replay'] = lambda ip_: _cs_table(ip_, names, b, V)
+        ip.set_estimation(post)
+
+
+@command('csdid_estat')
+def cmd_csdid_estat(ip, cmd, rest, by):
+    if ip.est is None or '_cs' not in ip.est:
+        raise StataError('csdid_estat requires csdid results (run csdid first)', 301)
+    p = parse_command(rest)
+    toks = split_top(p.body)
+    if not toks:
+        raise StataError('csdid_estat: subcommand required (simple, group, event, calendar)', 198)
+    _csdid_estat(ip, toks[0], p)
 
 
 @command('csdid_plot')

@@ -328,7 +328,49 @@ def cmd_matrix(ip, cmd, rest, by):
     raise StataError('matrix syntax not supported', 198)
 
 
+def _split_matrix_ops(s, ops):
+    """Split s at top-level binary operators in ops; returns [term, op, term, ...] or None."""
+    parts, depth, cur = [], 0, ''
+    for k, ch in enumerate(s):
+        if ch in '([':
+            depth += 1
+        elif ch in ')]':
+            depth -= 1
+        sci = ch in '+-' and re.search(r'\d[eE]$', cur) is not None  # 1e-5 is a number, not a minus
+        if depth == 0 and ch in ops and cur.strip() and not sci:
+            parts += [cur.strip(), ch]
+            cur = ''
+            continue
+        cur += ch
+    if not parts:
+        return None
+    return parts + [cur.strip()]
+
+
 def _matrix_expr(ip, s):
+    s = s.strip()
+    # A + B, A - B (elementwise), then A * B (matrix product, or scalar scaling)
+    for ops in ('+-', '*'):
+        parts = _split_matrix_ops(s, ops)
+        if parts:
+            acc = _matrix_expr(ip, parts[0])
+            for op, term in zip(parts[1::2], parts[2::2]):
+                B = _matrix_expr(ip, term)
+                if op == '*':
+                    if acc.a.size == 1 or B.a.size == 1:
+                        big = B if acc.a.size == 1 else acc
+                        acc = E.Matrix(acc.a * B.a if acc.a.shape == B.a.shape else
+                                       float(acc.a.flat[0] if acc.a.size == 1 else B.a.flat[0]) * big.a,
+                                       big.rownames, big.colnames)
+                    else:
+                        if acc.a.shape[1] != B.a.shape[0]:
+                            raise StataError('conformability error', 503)
+                        acc = E.Matrix(acc.a @ B.a, acc.rownames, B.colnames)
+                else:
+                    if acc.a.shape != B.a.shape:
+                        raise StataError('conformability error', 503)
+                    acc = E.Matrix(acc.a + B.a if op == '+' else acc.a - B.a, acc.rownames, acc.colnames)
+            return acc
     m = re.match(r'^J\(\s*(.+?)\s*,\s*(.+?)\s*,\s*(.+?)\s*\)$', s)
     if m:
         r = int(ip.eval_scalar(m.group(1)))
@@ -478,6 +520,16 @@ def cmd_noop(ip, cmd, rest, by):
 @command('exit')
 def cmd_exit(ip, cmd, rest, by):
     raise ExitDo()
+
+
+@command('continue')
+def cmd_continue(ip, cmd, rest, by):
+    from .errors import BreakLoop, ContinueLoop
+    if ip.loop_depth <= 0:
+        raise StataError('continue may not be used outside a loop', 198)
+    if re.search(r',\s*break\b', rest):
+        raise BreakLoop()
+    raise ContinueLoop()
 
 
 @command('which')
@@ -905,18 +957,19 @@ def cmd_type(ip, cmd, rest, by):
 HELP = {
     'Dữ liệu': 'use, save, import excel/delimited, export excel/delimited, webuse, merge, append, collapse, reshape*, describe, codebook, list, browse, count, misstable, xtset, tsset',
     'Biến': 'generate, replace, egen, drop, keep, rename, order, sort, gsort, label, recode, encode, decode, destring, tostring, split, format, duplicates, expand, fillin, contract, tsfill, winsor2, egen concat/rowfirst/rowlast/rowmedian/anymatch/anycount',
-    'Mô tả': 'summarize [, detail], tabulate [, row col chi2], tabstat, ttest, mean, correlate, pwcorr, xtsum, xtdescribe',
+    'Mô tả': 'summarize [, detail], tabulate [, row col chi2], table [, statistic() nototals], tabstat, ttest, mean, correlate, pwcorr, xtsum, xtdescribe',
     'Đồ thị': 'histogram, kdensity, scatter, twoway (scatter/line/connected/lfit/qfit/lfitci/rcap/rarea/bar/function), graph box/bar/matrix/combine/export, coefplot, marginsplot, rvfplot, pnorm, qnorm',
-    'Hồi quy': 'regress, predict, xtreg fe/re/be, reghdfe, areg, logit, probit, test, testparm, lincom, margins, hausman, estat hettest/ovtest/vif/ic',
+    'Hồi quy': 'regress, predict, xtreg fe/re/be, reghdfe, areg, logit, probit, test, testparm, lincom, margins [, dydx(*) at() ], hausman, estat hettest/imtest/ovtest/vif/ic',
     'Biến rời rạc': 'poisson [, irr exposure() offset()], nbreg, ppmlhdfe (gravity, absorb()), tobit [, ll() ul()], ologit, oprobit, mlogit [, baseoutcome() rrr]',
     'IV': 'ivregress 2sls, ivreg2, estat firststage/endogenous/overid, weakivtest',
     'RDD': 'rdrobust, rdbwselect, rdplot, rddensity',
     'PSM': 'psmatch2, pstest, psgraph, teffects psmatch, kmatch',
-    'DID': 'didregress, xtdidregress, estat ptrend/trendplots/granger, csdid (+ estat event), sdid',
-    'SCM': 'synth, synth2',
+    'DID': 'didregress, xtdidregress, estat ptrend/trendplots/granger, csdid* (+ csdid_estat, csdid_plot), sdid, bacondecomp, did_imputation*',
+    'SCM': 'synth [, keep()], synth2, synth_runner, single_treatment_graphs',
     'RCT': 'ritest, ttest, regress',
+    'Độ vững, ML': 'psacalc delta, ddml* (partial, learner reg)',
     'Bảng kết quả': 'eststo, esttab, estout, estpost, estimates store/restore/table, outreg2',
-    'Lập trình': 'local, global, scalar, matrix, display, foreach, forvalues, while, if/else, quietly, capture, by/bysort, preserve/restore, tempfile, postfile, file, do, log',
+    'Lập trình': 'local, global, scalar, matrix (+ - *), display, foreach, forvalues, while, continue, if/else, quietly, capture [noisily], by/bysort, preserve/restore, tempfile, postfile, file, do, log',
 }
 
 

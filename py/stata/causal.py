@@ -67,6 +67,16 @@ def cmd_rdrobust(ip, cmd, rest, by):
     if vce_kind in ('cluster', 'nncluster', 'hc0', 'hc1', 'hc2', 'hc3', 'nn'):
         if vce_kind in ('cluster', 'nncluster') and len(vce) > 1:
             cluster = d.cols[d.resolve(vce[1])][mask]
+    fz = p.opts.get('fuzzy')
+    if fz:
+        # fuzzy(treatvar): previously ignored, so fuzzy designs were silently estimated as sharp
+        fv = d.resolve(fz.split()[0])
+        mask &= ~np.isnan(d.cols[fv].astype(float))
+        if covs is not None:
+            covs = np.column_stack([d.cols[v][mask] for v in cv])
+        if cluster is not None:
+            cluster = d.cols[d.resolve(vce[1])][mask]
+        kw['fuzzy'] = d.cols[fv].astype(float)[mask]
     y = d.cols[yv][mask]
     x = d.cols[xv][mask]
     import io
@@ -88,7 +98,7 @@ def cmd_rdrobust(ip, cmd, rest, by):
     zc = sps.norm.ppf(0.975)
     q_used = pp + 1 if q is None else q
     allopt = p.opts.has('all')
-    ip.txt('\nSharp RD estimates using local polynomial regression.\n\n')
+    ip.txt(f'\n{"Fuzzy" if fz else "Sharp"} RD estimates using local polynomial regression.\n\n')
     ip.txt(f'{"Cutoff c = " + g_fmt(c):>19} | Left of c  Right of c{"Number of obs":>27} = ')
     ip.res(f'{N_l + N_r:>10}\n')
     ip.txt('-' * 19 + '+' + '-' * 22 + f'{"BW type":>21}       = ')
