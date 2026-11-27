@@ -26,6 +26,19 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
   `import delimited, stringcols()` (trước đây bị bỏ qua); `lincom` có hằng số (`lincom x - 0.3`);
   `testparm` với số hạng tương tác (`1.nu#c.hoc`); `estat imtest [, white]`; lệnh `table` kiểu Stata 17
   (`statistic()`, `nototals`, cả cú pháp cũ `contents()`).
+- Đợt 2 (27/11/2026): thêm học liệu ba học phần và sách
+  - `KTEE213_Lab0-5`: đề bài lab học phần Đánh giá tác động (ĐH), chỉ có câu hỏi và mã khởi đầu, không có đáp án.
+  - `DAS604_*`: mã minh họa học phần Suy diễn nhân quả (ThS BECONAN), chương 1-3, 5, 6, 7, 10.
+  - `DoTheGioi_ch01-10`: mã các chương sách "Đo thế giới: Kinh tế lượng dành cho bé Ran".
+  - Lệnh mới `sensemakr` (Cinelli và Hazlett 2020: R2yd.x, RV_q, RV_qa); `ivregress ..., first`.
+  - Sửa `xtreg, re`: sai số chuẩn nay dùng phương sai phần dư của hồi quy GLS như Stata (trước lệch khoảng 1%).
+  - Danh sách do-file mẫu nhóm theo học phần; link `?ex=<tên>` mở thẳng một do-file
+    (ví dụ `https://dongkien.github.io/stata-web/?ex=KTEE213_Lab1_RCT`).
+  - Dữ liệu mẫu chỉ tải khi do-file cần tới, không tải hết khi mở trang.
+- Nguồn dữ liệu mẫu bổ sung: `evaluation.dta` (HISP, Gertler và cộng sự, *Impact Evaluation in Practice*, World Bank);
+  `card.csv` (Card 1995) và `kielmc.csv` (Kiel và McClain 1995) qua bộ dữ liệu của Wooldridge;
+  `senate.csv` (Cattaneo, Frandsen và Titiunik 2015); `luong.dta`, `luongmei.dta` là dữ liệu tổng hợp của sách;
+  dữ liệu QLY802 là dữ liệu mô phỏng của học phần.
 - Đối chiếu với Stata MP 19: `bacondecomp`, `did_imputation`, `psacalc`, `rdrobust` (cả fuzzy), `rddensity`, `pstest`
   khớp tới chữ số hiển thị; `ddml` lệch nhẹ do chia fold ngẫu nhiên; `synth`/`synth_runner` lệch khoảng 0,004 do tối ưu V.
 

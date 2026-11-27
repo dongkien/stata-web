@@ -1120,6 +1120,7 @@ class Interp:
             return fn
         if must_exist and not os.path.exists(fn):
             base = os.path.basename(fn)
+            self.ensure_example(base)
             for cand in (os.path.join(self.workdir, base), base, os.path.join('/examples/data', base)):
                 if os.path.exists(cand):
                     return cand
@@ -1132,6 +1133,19 @@ class Interp:
             # windows absolute path: map into workdir keeping relative part after last known dir
             fn = os.path.join(self.workdir, os.path.basename(fn))
         return fn
+
+    def ensure_example(self, base):
+        """Example datasets are fetched on first use (the page no longer downloads all of them at start)."""
+        lazy = getattr(self, 'example_lazy', None)
+        if not lazy or base not in lazy:
+            return
+        from urllib.parse import quote
+        from .web import fetch_bytes
+        data = fetch_bytes(self.example_base + quote(base))
+        os.makedirs('/examples/data', exist_ok=True)
+        with open(os.path.join('/examples/data', base), 'wb') as fh:
+            fh.write(data)
+        lazy.discard(base)
 
     def tempname(self, prefix='__'):
         self.tmpcount += 1

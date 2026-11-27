@@ -723,6 +723,7 @@ def cmd_webuse(ip, cmd, rest, by):
     nm = unquote(p.body.strip())
     if not nm.endswith('.dta'):
         nm += '.dta'
+    ip.ensure_example(nm)
     for cand in (os.path.join(ip.workdir, 'data', nm), os.path.join(ip.workdir, nm), os.path.join('/examples/data', nm)):
         if os.path.exists(cand):
             d = read_dta(cand)

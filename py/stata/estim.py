@@ -756,7 +756,10 @@ def _xtreg_re(ip, d, y, yv, cols, mask, vce, clv, ivar):
     Xb = Xm[:, active]
     bb = np.linalg.lstsq(Xb, ym, rcond=None)[0]
     eb = ym - Xb @ bb
-    Kb = len(active)
+    # Stata's default (xtreg_re.ado without the sa option): sigma_u^2 = rmse_between^2 - sigma_e^2 / Tbar,
+    # Tbar = harmonic mean of T_i; the between regression's df use its own rank (columns collinear in the
+    # group means, e.g. some year dummies, are dropped there)
+    Kb = int(np.linalg.matrix_rank(Xb))
     T_bar = G / np.sum(1.0 / Ti)
     sig_u2 = float(eb @ eb) / (G - Kb) - sig_e2 / T_bar
     if sig_u2 < 0:
@@ -770,7 +773,8 @@ def _xtreg_re(ip, d, y, yv, cols, mask, vce, clv, ivar):
     K = len(active)
     Gc = None
     if vce == 'ols':
-        V_act = sig_e2 * XtXi
+        # Stata (Swamy-Arora): residual variance of the quasi-demeaned GLS regression, not sigma_e^2
+        V_act = float(es @ es) / (len(es) - K) * XtXi
     else:
         cgid, cname = cluster_ids(d, clv, mask)
         Gc = int(cgid.max()) + 1
@@ -1122,8 +1126,49 @@ def cmd_ivregress(ip, cmd, rest, by):
     est['rhs_tokens'] = iv.toks[1] + iv.toks[0]
     est['levels'] = None
     est['predict'] = lambda ip_, kind, m_: _predict_linear(ip_, est, kind)
+    if p.opts.has('first'):
+        _ivregress_first(ip, iv)
     ip.set_estimation(est)
     replay(ip)
+
+
+def _ivregress_first(ip, iv):
+    """ivregress ..., first: OLS of each endogenous regressor on included exogenous + excluded instruments."""
+    exog = [(iv.i1[j].name, iv.X1[:, k]) for k, j in enumerate(iv.a1) if iv.i1[j].kind != 'cons']
+    inst = [(iv.names_z[k], iv.Z[:, k]) for k in range(iv.Z.shape[1])]
+    cols = exog + inst
+    n = iv.n
+    W = np.column_stack([c for _, c in cols] + ([np.ones(n)] if not iv.nocons else []))
+    names = [nm for nm, _ in cols] + (['_cons'] if not iv.nocons else [])
+    ip.txt('\nFirst-stage regressions\n-----------------------\n')
+    for j in range(iv.Y2.shape[1]):
+        yj = iv.Y2[:, j]
+        WtWi = np.linalg.pinv(W.T @ W)
+        bj = WtWi @ W.T @ yj
+        ej = yj - W @ bj
+        k = np.linalg.matrix_rank(W)
+        rss = float(ej @ ej)
+        if iv.vce == 'ols':
+            Vj = rss / (n - k) * WtWi
+        elif iv.vce == 'robust':
+            Vj = sandwich(W, W * ej[:, None], WtWi) * n / (n - k)
+        else:
+            G = int(iv.cluster.max()) + 1
+            Vj = sandwich(W, W * ej[:, None], WtWi, iv.cluster) * (G / (G - 1)) * ((n - 1) / (n - k))
+        tss = float(np.sum((yj - yj.mean()) ** 2))
+        r2 = 1 - rss / tss
+        r2a = 1 - (1 - r2) * (n - 1) / (n - k)
+        slopes = [i for i, nm in enumerate(names) if nm != '_cons']
+        dfr = n - k if iv.cluster is None else int(iv.cluster.max())
+        F, dfm, pF = wald_test(bj, Vj, slopes, dfr)
+        ip.txt('\n')
+        right_lines(ip, [], [None, ('Number of obs', comma_int(n)), (f'F({dfm}, {dfr})', f'{F:.2f}'),
+                             ('Prob > F', f'{pF:.4f}'), ('R-squared', f'{r2:.4f}'),
+                             ('Adj R-squared', f'{r2a:.4f}'), ('Root MSE', f'{math.sqrt(rss / (n - k)):.4f}')])
+        ip.txt('\n')
+        fe ={'names': names, 'b': bj, 'V': Vj, 'colinfo': None, 'df_r': dfr, 'depvar': iv.names_y2[iv.a2[j]]}
+        coef_table(ip, fe, 't', robust='Robust' if iv.vce != 'ols' else None)
+        ip.txt('\n')
 
 
 def _partial(M, X1):

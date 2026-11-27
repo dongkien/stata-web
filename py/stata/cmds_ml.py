@@ -178,3 +178,96 @@ def cmd_psacalc(ip, cmd, rest, by):
     ip.txt('Unr. Controls|   \n' + line)
     ip.set_r({'delta': delta, 'rmax': rmax, 'beta': beta, 'beta_o': bo, 'r2_o': Ro, 'beta_t': bt, 'r2_t': Rt,
               'N': int(mask.sum())})
+
+
+# ================================================================ sensemakr
+@command('sensemakr')
+def cmd_sensemakr(ip, cmd, rest, by):
+    """sensemakr depvar treatvar covariates, treat(var) [q(#) alpha(#)]  (Cinelli & Hazlett 2020).
+    Reports the partial R2 of the treatment with the outcome and the robustness values RV_q, RV_qa."""
+    from scipy import stats as sps
+    p = parse_command(rest)
+    d = ip.data
+    toks = split_top(p.body)
+    if not toks:
+        raise StataError('varlist required', 100)
+    tv = p.opts.get('treat')
+    if not tv:
+        raise StataError('option treat() required', 198)
+    for opt in ('benchmark', 'kd', 'ky', 'gbenchmark', 'contourplot', 'tcontourplot', 'extremeplot'):
+        if p.opts.get(opt):
+            raise StataError(f'sensemakr {opt}(): chưa hỗ trợ trong Stata Web', 198)
+    tv = d.resolve(tv)
+    q = float(p.opts.get('q') or 1)
+    alpha = float(p.opts.get('alpha') or 0.05)
+    from .design import expand_plain
+    yv = d.resolve(toks[0])
+    xs = [d.resolve(t) for t in expand_plain(d, toks[1:])]
+    if tv not in xs:
+        xs = [tv] + xs
+    mask = ip.mark(p)
+    for v in [yv] + xs:
+        mask &= ~np.isnan(d.cols[v].astype(float))
+    y = d.cols[yv].astype(float)[mask]
+    X = np.column_stack([d.cols[v].astype(float)[mask] for v in xs] + [np.ones(int(mask.sum()))])
+    XtXi = np.linalg.pinv(X.T @ X)
+    b = XtXi @ X.T @ y
+    e = y - X @ b
+    n, k = X.shape
+    dof = n - np.linalg.matrix_rank(X)
+    j = xs.index(tv)
+    coef = float(b[j])
+    se = float(np.sqrt(e @ e / dof * XtXi[j, j]))
+    t = coef / se
+    h0 = (1 - q) * coef
+    r2yd = t * t / (t * t + dof)
+    fq = q * abs(t) / np.sqrt(dof)
+    rv_q = 0.5 * (np.sqrt(fq ** 4 + 4 * fq ** 2) - fq ** 2)
+    fcrit = abs(sps.t.ppf(alpha / 2, dof - 1)) / np.sqrt(dof - 1)
+    fqa = fq - fcrit
+    if fqa <= 0:
+        rv_qa = 0.0
+    else:
+        rv_qa = 0.5 * (np.sqrt(fqa ** 4 + 4 * fqa ** 2) - fqa ** 2)
+        if fq > 1 / fcrit:   # adjusted formula of the R/Stata package for very strong effects
+            rv_qa = (fq ** 2 - fcrit ** 2) / (1 + fq ** 2)
+    pad = ' ' * 60
+    h0s = '0' if h0 == 0 else f'{h0:.3f}'.lstrip('0') if abs(h0) < 1 else f'{h0:.3f}'
+    if h0s.startswith('.'):
+        h0s = '0' + h0s
+    ip.txt('\n')
+    for lab, val in (('DOF', f'{dof:>8d}'), ('q', f'{q:8.2f}'), ('alpha', f'{alpha:8.2f}'),
+                     ('reduce', '    TRUE'), ('H0', f'{h0s:>8}')):
+        ip.txt(f'{pad}{lab:<7}=')
+        ip.res(f'{val} \n' if lab != 'reduce' else f'{val}\n')
+    ip.txt('\n Treatment      |     Coef.      S.E.      t(H0)    R2yd.x     RV_q    RV_qa\n')
+    ip.txt('----------------+-----------------------------------------------------------\n')
+    ip.txt(f'{tv:>15} |')
+    ip.res(f'{coef:10.4f}{se:10.4f}{q * t:11.4f}{r2yd:10.4f}{rv_q:9.4f}{rv_qa:9.4f}\n\n')
+    pct = lambda v: f'{100 * v:5.2f}'.strip()
+    target = '0' if q == 1 else f'{h0:.4f}'
+    bias = f'{100 * q:4.0f}'.strip()
+    ip.txt(' Partial R2 of the treatment with the outcome (R2yd.x): \n'
+           ' An extreme confounder (orthogonal to the covariates) that explains 100 percent of the \n'
+           f' residual variance of the outcome, would need to explain at least {pct(r2yd)} percent of the \n'
+           ' residual variance of the treatment to fully account for the observed estimated effect. \n \n')
+    ip.txt(f' Robustness Value, q = {q:.2f} (RV_q): \n'
+           f' Unobserved confounders (orthogonal to the covariates) that explain more than {pct(rv_q)} percent \n'
+           ' of the residual variance of both the treatment and the outcome are strong enough to bring \n'
+           f' the point estimate to {target} (a bias of {bias} percent of the original estimate). Conversely, \n'
+           f' unobserved confounders that do not explain more than {pct(rv_q)} percent of the residual variance \n'
+           ' of both the treatment and the outcome are not strong enough to bring the point estimate \n'
+           f' to {target}. \n \n')
+    ip.txt(f' Robustness Value, q = {q:.2f}, alpha = {alpha:.2f} (RV_qa): \n'
+           f' Unobserved confounders (orthogonal to the covariates) that explain more than {pct(rv_qa)} percent \n'
+           ' of the residual variance of both the treatment and the outcome are strong enough to bring \n'
+           f" the estimate to a range where it is no longer 'statistically different' from {target} (a bias \n"
+           f' of {bias} percent of the original estimate), at the significance level of alpha = {alpha:.2f}. Conversely,\n'
+           f' unobserved confounders that do not explain more than {pct(rv_qa)} percent of the residual variance \n'
+           ' of both the treatment and the outcome are not strong enough to bring the estimate to a \n'
+           f" range where it is no longer 'statistically different' from {target}, at the significance \n"
+           f' level of alpha = {alpha:.2f} \n \n')
+    ip.set_estimation({'names': [], 'b': np.zeros(0), 'V': np.zeros((0, 0)), 'cmd': 'sensemakr',
+                       'scalars': {'treat_coef': coef, 'treat_se': se, 'r2yd_x': r2yd, 'rv_q': rv_q,
+                                   'rv_qa': rv_qa, 'dof': dof, 'N': n},
+                       'macros': {'cmd': 'sensemakr', 'depvar': yv, 'treatment': tv}})

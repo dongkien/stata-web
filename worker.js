@@ -20,14 +20,13 @@ async function init() {
   py.FS.mkdirTree('/work');
   py.FS.mkdirTree('/examples/data');
   py.FS.mkdirTree('/examples/do');
-  for (const f of ex.data) {
-    const b = new Uint8Array(await (await fetch('examples/data/' + encodeURIComponent(f))).arrayBuffer());
-    py.FS.writeFile('/examples/data/' + f, b);
-  }
-  for (const f of ex.do) {
+  // example datasets are fetched on demand (see prefetchData and Interp.ensure_example);
+  // do-files are small, fetch them in parallel
+  self.exampleData = new Set(ex.data);
+  await Promise.all(ex.do.map(async (f) => {
     const t = await (await fetch('examples/do/' + encodeURIComponent(f))).text();
     py.FS.writeFile('/examples/do/' + f, t);
-  }
+  }));
   self.exampleList = ex.do;
   py.globals.set('_post', (kind, a, b) => {
     if (kind === 'out') post('out', { style: a, text: b });
@@ -43,6 +42,9 @@ ip = Interp(workdir='/work')
 ip.out.listeners.append(lambda st, tx: _post('out', st, tx))
 ip.graph_listeners.append(lambda nm, png: _post('graph', nm, png))
 `);
+  py.globals.set('_lazy', py.toPy([...self.exampleData]));
+  py.globals.set('_exbase', new URL('examples/data/', self.location.href).href);
+  py.runPython('ip.example_lazy = set(_lazy)\nip.example_base = _exbase');
   post('ready', { examples: ex.do });
   await sendState();
 }
@@ -81,7 +83,26 @@ async function ensurePackages(code) {
   }
 }
 
+// fetch the example datasets a piece of code mentions (by file name or name without extension)
+async function prefetchData(code) {
+  const low = code.toLowerCase();
+  const want = [...self.exampleData].filter((f) => {
+    const stem = f.replace(/\.[^.]+$/, '').toLowerCase();
+    return low.includes(f.toLowerCase()) || new RegExp('(^|[^\\w])' + stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^\\w]|$)').test(low);
+  });
+  if (!want.length) return;
+  post('status', { text: 'Đang tải dữ liệu mẫu…' });
+  await Promise.all(want.map(async (f) => {
+    const r = await fetch('examples/data/' + encodeURIComponent(f));
+    if (!r.ok) return;
+    py.FS.writeFile('/examples/data/' + f, new Uint8Array(await r.arrayBuffer()));
+    self.exampleData.delete(f);
+    py.runPython(`ip.example_lazy.discard(${JSON.stringify(f)})`);
+  }));
+}
+
 async function run(code, echo) {
+  await prefetchData(code);
   await ensurePackages(code);
   py.globals.set('_code', code);
   py.globals.set('_echo', echo);

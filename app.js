@@ -93,7 +93,7 @@ function onMsg(ev) {
       ready = true;
       setStatus('Sẵn sàng');
       $('#exSel').length = 1;
-      for (const f of m.examples) { const o = document.createElement('option'); o.value = f; o.textContent = f; $('#exSel').appendChild(o); }
+      fillExamples(m.examples);
       append('txt', '  ___  ____  ____  ____  ____ (R)\n /__    /   ____/   /   ____/   Stata Web — mô phỏng Stata trong trình duyệt\n___/   /   /___/   /   /___/    cho giảng dạy suy diễn nhân quả\n\n');
       append('txt', 'Gõ lệnh vào ô Command, dùng menu phía trên, hoặc mở một do-file mẫu. Gõ  help  để xem danh sách lệnh.\n\n');
       break;
@@ -160,9 +160,52 @@ function showTab(t) {
   if (t === 'editor') D.paint();
 }
 document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+// example do-files grouped by course; ?ex=<name> opens one directly (the address bar follows the choice,
+// so a teacher can copy the link and send it to the class)
+const EX_GROUPS = [
+  ['QLY802_', 'QLY802 Đánh giá tác động chính sách (TS)'],
+  ['DAS604_', 'DAS604 Suy diễn nhân quả (ThS)'],
+  ['KTEE213_', 'KTEE213 Đánh giá tác động (ĐH): đề bài lab'],
+  ['DoTheGioi_', 'Sách "Đo thế giới": kinh tế lượng nhập môn'],
+  ['', 'Bộ mẫu của bản gốc (Bùi Đức Thịnh)'],
+];
+let exampleNames = [];
+function fillExamples(list) {
+  exampleNames = list;
+  const sel = $('#exSel');
+  const used = new Set();
+  for (const [pre, label] of EX_GROUPS) {
+    const items = list.filter((f) => !used.has(f) && (pre === '' || f.startsWith(pre)));
+    if (!items.length) continue;
+    const g = document.createElement('optgroup');
+    g.label = label;
+    for (const f of items) {
+      used.add(f);
+      const o = document.createElement('option');
+      o.value = f;
+      o.textContent = f.slice(pre.length).replace(/\.do$/, '').replace(/_/g, ' ');
+      g.appendChild(o);
+    }
+    sel.appendChild(g);
+  }
+  const want = new URLSearchParams(location.search).get('ex');
+  if (want) {
+    const f = list.find((x) => x === want || x === want + '.do');
+    if (f) openExample(f);
+    else append('err', `Không tìm thấy do-file mẫu "${want}".\n`);
+  }
+}
+function openExample(f) {
+  worker.postMessage({ type: 'readtext', path: '/examples/do/' + f, purpose: 'editor' });
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('ex', f.replace(/\.do$/, ''));
+    window.history.replaceState(null, '', u);
+  } catch (e) { /* file:// or sandboxed: link update is optional */ }
+}
 $('#exSel').onchange = (e) => {
   const f = e.target.value; if (!f) return;
-  worker.postMessage({ type: 'readtext', path: '/examples/do/' + f, purpose: 'editor' });
+  openExample(f);
   e.target.value = '';
 };
 
