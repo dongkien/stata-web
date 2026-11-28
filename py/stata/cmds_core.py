@@ -978,6 +978,7 @@ HELP = {
     'Hồi quy': 'regress, predict (xb, residuals, stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta()), dfbeta, xtreg fe/re/be/mle, reghdfe, areg, logit, probit, qreg, sqreg, bsqreg, iqreg, rreg, test, testparm, testnl, lincom, nlcom, lrtest, margins [, dydx(*) at() atmeans], hausman, estat hettest [, rhs iid fstat]/imtest/ovtest/vif/ic',
     'Biến rời rạc': 'poisson [, irr exposure() offset()], nbreg, ppmlhdfe (gravity, absorb()), tobit [, ll() ul()], ologit, oprobit, mlogit [, baseoutcome() rrr]',
     'IV': 'ivregress 2sls/liml/gmm [, first wmatrix() igmm], ivreg2, estat firststage/endogenous/overid, weakivtest',
+    'Chuỗi thời gian': 'tsset, L./D./F./S. và L(1/4)., tq() tm() td(), estat dwatson/bgodfrey/durbinalt/archlm, newey, prais [, corc twostep], rolling, dfuller, pperron, dfgls, kpss, corrgram, ac, pac, wntestq, tsfilter hp/bk/cf/bw, tssmooth ma/exponential, arima, arch/garch, var, varsoc, vargranger, varlmar, varstable, varnorm, irf create/table/graph, fcast compute/graph, vecrank, vec',
     'RDD': 'rdrobust, rdbwselect, rdplot, rddensity',
     'PSM': 'psmatch2, pstest, psgraph, teffects psmatch, kmatch',
     'DID': 'didregress, xtdidregress, estat ptrend/trendplots/granger, csdid* (+ csdid_estat, csdid_plot), sdid, bacondecomp, did_imputation*',
@@ -1005,14 +1006,14 @@ def cmd_help(ip, cmd, rest, by):
         return
     out.txt('Stata Web: các lệnh được hỗ trợ (theo nhóm)\n' + '-' * 78 + '\n')
     for k, v in HELP.items():
-        out.res(f'{k:>14}') ; out.txt(' │ ')
+        out.res(f'{k:>15}') ; out.txt(' │ ')
         line, first = '', True
         # split at top-level commas only, so "table [, statistic()]" stays on one line
         for w in [x.strip() for x in split_top(v, ',') if x.strip()]:
             if len(line) + len(w) > 58:
-                out.txt(('' if first else ' ' * 17) + line.rstrip(', ') + '\n'); line, first = '', False
+                out.txt(('' if first else ' ' * 18) + line.rstrip(', ') + '\n'); line, first = '', False
             line += w + ', '
-        out.txt(('' if first else ' ' * 17) + line.rstrip(', ') + '\n')
+        out.txt(('' if first else ' ' * 18) + line.rstrip(', ') + '\n')
     out.txt('-' * 78 + '\n(* = hỗ trợ một phần.) Gõ  help <lệnh>  để kiểm tra một lệnh.\n')
 
 

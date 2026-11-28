@@ -287,14 +287,47 @@ def _coef_sub(s):
     return _COEF_RE.sub(rep, s)
 
 
+_MONTHS = {m: i for i, m in enumerate(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct',
+                                         'nov', 'dec'], 1)}
+_DATE_RE = re.compile(r'\b(tq|tm|th|tw|ty|td)\(\s*([^()]*?)\s*\)', re.I)
+
+
+def _date_sub(s):
+    """Date literals tq(1978q4), tm(2000m1), th(), tw(), ty(), td(01jan2000) -> numbers (same length)."""
+    def rep(m):
+        f, a = m.group(1).lower(), m.group(2).lower().replace(' ', '')
+        mm = None
+        if f in ('tq', 'tm', 'th', 'tw'):
+            mm = re.match(r'^(\d{4})([qmhw])(\d{1,2})$', a)
+            if not mm:
+                return m.group(0)
+            y, k = int(mm.group(1)), int(mm.group(3))
+            per = {'tq': 4, 'tm': 12, 'th': 2, 'tw': 52}[f]
+            v = (y - 1960) * per + k - 1
+        elif f == 'ty':
+            if not re.match(r'^\d{4}$', a):
+                return m.group(0)
+            v = int(a)
+        else:
+            mm = re.match(r'^(\d{1,2})([a-z]{3})(\d{4})$', a)
+            if not mm or mm.group(2) not in _MONTHS:
+                return m.group(0)
+            import datetime as _dt
+            v = (_dt.date(int(mm.group(3)), _MONTHS[mm.group(2)], int(mm.group(1))) - _dt.date(1960, 1, 1)).days
+        t = f'({v})'
+        return t + ' ' * max(0, len(m.group(0)) - len(t))
+    return _DATE_RE.sub(rep, s) if '(' in s else s
+
+
 def parse(s):
+    s = _date_sub(s)
     s = _coef_sub(s)
     s = _TS_RE.sub(lambda m: f'__ts_{m.group(1)}{m.group(2) or "1"}__{m.group(3)}', s)
     return Parser(s).parse_full()
 
 
 def parse_prefix(s):
-    return Parser(_coef_sub(s), lenient=True).parse_prefix()
+    return Parser(_coef_sub(_date_sub(s)), lenient=True).parse_prefix()
 
 
 # ----------------------------------------------------------------------- eval

@@ -73,6 +73,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   <b>Trang này dùng cho việc gì</b>
   <ul>
     <li><b>Kinh tế lượng nền tảng:</b> hồi quy, chẩn đoán phần dư, kiểm định phương sai sai số thay đổi và dạng hàm, kiểm định phi tuyến, so sánh mô hình, hồi quy phân vị, logit/probit và hiệu ứng biên, dữ liệu bảng, biến công cụ, mô phỏng Monte Carlo và bootstrap. Khoảng 60 bộ dữ liệu của giáo trình Wooldridge có sẵn trên trang.</li>
+    <li><b>Kinh tế lượng chuỗi thời gian:</b> kiểm định tự tương quan, Newey-West, Prais-Winsten, nghiệm đơn vị, correlogram, ARIMA, ARCH/GARCH, VAR với nhân quả Granger và hàm phản ứng xung, đồng liên kết và VEC.</li>
     <li><b>Đánh giá tác động và suy diễn nhân quả:</b> RCT, IV, DID (kể cả DID nhiều mốc với csdid, did_imputation, bacondecomp), PSM, RDD, kiểm soát tổng hợp (SCM), phân tích độ vững.</li>
     <li><b>Học liệu các học phần:</b> do-file của QLY802 (tiến sĩ), DAS604 (thạc sĩ), đề bài lab KTEE213 (đại học) và sách "Đo thế giới".</li>
   </ul>
@@ -121,6 +122,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
 <ul>
   <li><code>bcuse tên</code>: khoảng 60 bộ dữ liệu của giáo trình Wooldridge, ví dụ <code>wage1</code>, <code>wage2</code>, <code>mroz</code>, <code>hprice1</code>, <code>crime4</code>, <code>wagepan</code>, <code>jtrain</code>, <code>phillips</code>, <code>intdef</code>, <code>card</code>, <code>kielmc</code>.</li>
   <li><code>sysuse auto</code>, <code>sysuse lifeexp</code>, <code>webuse nlswork</code>: dữ liệu mẫu quen thuộc của Stata.</li>
+  <li>Dữ liệu chuỗi thời gian của Stata: <code>use wpi1</code>, <code>lutkepohl2</code>, <code>balance2</code>, <code>air2</code>, <code>friedman2</code>, <code>rdinc</code>. Tệp nào đã khai báo <code>tsset</code> sẵn thì trang tự nhận, như Stata.</li>
   <li>Dữ liệu của các học phần và sách, gọi bằng <code>use</code> như trong do-file mẫu.</li>
 </ul>
 <p><b>Dữ liệu của bạn</b> (.dta, .csv, .xlsx):</p>
@@ -142,7 +144,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
 <p>Ô <b>Do-file mẫu</b> trên thanh công cụ xếp các do-file theo nhóm:</p>
 <table>
   <tr><th>Nhóm</th><th>Nội dung</th></tr>
-  <tr><td>KTL</td><td>Kinh tế lượng nền tảng với dữ liệu Wooldridge.</td></tr>
+  <tr><td>KTL</td><td>Kinh tế lượng nền tảng với dữ liệu Wooldridge; kinh tế lượng chuỗi thời gian (đường Phillips, nghiệm đơn vị, ARIMA, VAR, VEC).</td></tr>
   <tr><td>QLY802</td><td>Đánh giá tác động chính sách (tiến sĩ): mô phỏng, DID và event study, RDD, PSM và SCM, độ vững.</td></tr>
   <tr><td>DAS604</td><td>Suy diễn nhân quả (thạc sĩ): mô phỏng, DID, IV, RDD, độ nhạy.</td></tr>
   <tr><td>KTEE213</td><td>Đánh giá tác động (đại học): đề bài lab 0 đến 5, chỉ có câu hỏi và mã khởi đầu, không kèm đáp án.</td></tr>
@@ -159,6 +161,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
   <tr><td>Thống kê mô tả và kiểm định</td><td>summarize, tabulate, table, tabstat, correlate, ttest, ttesti, sdtest, robvar, prtest, ranksum, spearman, ktau, anova, oneway, centile, proportion, power</td></tr>
   <tr><td>Hồi quy và chẩn đoán</td><td>regress (trọng số, robust, cluster, bootstrap, beta), predict (stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta), estat hettest/imtest/ovtest/vif/ic, test, testnl, lincom, nlcom, lrtest, margins, avplot, lvr2plot, rvfplot</td></tr>
   <tr><td>Mô hình khác</td><td>qreg, sqreg, rreg, logit, probit, poisson, nbreg, tobit, ologit, oprobit, mlogit, xtreg fe/re/be/mle, reghdfe, ivregress 2sls/liml/gmm</td></tr>
+  <tr><td>Chuỗi thời gian</td><td>tsset, toán tử L./D./F./S. và L(1/4)., tq() tm() td(); estat dwatson/bgodfrey/durbinalt/archlm, newey, prais, rolling; dfuller, pperron, dfgls, kpss, corrgram, ac, pac, wntestq; tsfilter, tssmooth; arima, arch/garch, estat aroots; var, varsoc, vargranger, varstable, irf, fcast, vecrank, vec</td></tr>
   <tr><td>Suy diễn nhân quả</td><td>didregress, csdid, sdid, bacondecomp, did_imputation, psmatch2, teffects, kmatch, rdrobust, rddensity, synth, synth_runner, ritest, psacalc, sensemakr, ddml</td></tr>
   <tr><td>Lập trình và mô phỏng</td><td>program define (rclass, eclass), args, syntax, foreach, forvalues, while, simulate, bootstrap, jackknife, statsby, matrix, local, global</td></tr>
   <tr><td>Đồ thị và bảng</td><td>histogram, kdensity, twoway, graph bar/box/matrix, coefplot, marginsplot, esttab, outreg2</td></tr>
@@ -175,7 +178,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
 <h3 id="khac-stata">2.9. Những điểm khác Stata</h3>
 <ul>
   <li><b>Số ngẫu nhiên:</b> cùng <code>set seed</code> nhưng chuỗi số khác Stata, nên dữ liệu mô phỏng, bootstrap và chia mẫu ngẫu nhiên cho kết quả gần nhưng không giống hệt.</li>
-  <li><b>Mata và lệnh ngoài danh sách:</b> trang không chạy mã mata, DSGE, sem. Khi gặp, trang báo lỗi rõ ràng để bạn chuyển phần đó sang Stata.</li>
+  <li><b>Mata và lệnh ngoài danh sách:</b> trang không chạy mã mata, sem; DSGE đang được bổ sung. Khi gặp, trang báo lỗi rõ ràng để bạn chuyển phần đó sang Stata.</li>
   <li><b>Hỗ trợ một phần:</b> lệnh chưa có trong trang sẽ báo "unrecognized"; một số tùy chọn ít dùng của các lệnh đã có có thể chưa được xử lý. Khi kết quả trông khác thường, hãy chạy đối chiếu trên Stata.</li>
   <li><b>Định nghĩa lại chương trình:</b> giống Stata, chạy lại một do-file có <code>program define</code> sẽ báo lỗi "already defined"; hãy thêm <code>capture program drop tên</code> ngay trước định nghĩa.</li>
 </ul>

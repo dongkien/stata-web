@@ -1496,7 +1496,7 @@ def cmd_xtset(ip, cmd, rest, by):
     if time:
         tv = d.cols[time]
         ok = tv[~np.isnan(tv)]
-        ip.txt(f' Time variable: ' if panel else 'Time variable: ')
+        ip.txt(f' Time variable: ' if panel else '\nTime variable: ')
         ip.res(f'{time}, {g_fmt(ok.min())} to {g_fmt(ok.max())}')
         gaps = False
         if panel:

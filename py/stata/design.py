@@ -246,7 +246,8 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
     if header:
         ip.txt('-' * 78 + '\n')
         if robust:
-            ip.txt(f'{"":>12} |{robust:>21}\n' if len(robust) < 12 else f'{"":>12} | {robust}\n')
+            # Stata centres the label over the std. err. column (Robust, Newey–West, Semirobust)
+            ip.txt(f'{"":>12} |{" " * (18 - len(robust) // 2)}{robust}\n' if len(robust) < 14 else f'{"":>12} | {robust}\n')
         dv = _split_name(depvar)
         if len(dv) > 1:
             ip.txt(f'{dv[0]:>12} |\n')
@@ -264,6 +265,33 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
     # _cons last
     order = [i for i in idx if names[i] != '_cons'] + [i for i in idx if names[i] == '_cons']
     inter_open = False
+    # time-series operators: Stata groups unem, L.unem, L2.unem under one "unem" heading
+    # with rows "--.", "L1.", "L2."; a lone L.inf also gets the heading "inf" and the row "L1."
+    shown = [i for i in order if not (info and info[i] is not None and
+                                      ((info[i].base and not show_base) or info[i].kind == 'aux'))]
+
+    def _tsparts(nm_):
+        m_ = re.match(r'^(?:o\.)?([LDFS])(\d*)\.([A-Za-z_]\w*)$', nm_)
+        if m_:
+            return m_.group(3), f'{m_.group(1)}{m_.group(2) or 1}.'
+        if re.match(r'^[A-Za-z_]\w*$', nm_) and nm_ != '_cons':
+            return nm_, '--.'
+        return None, None
+    ts_lab, ts_start, ts_end = {}, set(), set()
+    k_ = 0
+    while k_ < len(shown):
+        base_, _ = _tsparts(names[shown[k_]])
+        j_ = k_
+        while j_ + 1 < len(shown) and base_ is not None and _tsparts(names[shown[j_ + 1]])[0] == base_:
+            j_ += 1
+        grp_ = shown[k_:j_ + 1]
+        if base_ is not None and any(_tsparts(names[g])[1] != '--.' for g in grp_):
+            for g in grp_:
+                ts_lab[g] = _tsparts(names[g])[1]
+            ts_start.add(grp_[0])
+            ts_end.add(grp_[-1])
+        k_ = j_ + 1
+    printed = False
     for i in order:
         prev_inter = inter_open
         ci = info[i] if info else None
@@ -277,8 +305,18 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
                                                    and ci.group != lastgroup):
             # Stata closes a two-line interaction label with an empty row
             ip.txt(f'{"":>12} |\n')
+        elif i in ts_start and printed and not inter_open:
+            ip.txt(f'{"":>12} |\n')
         inter_open = False
-        if ci is not None and ci.kind == 'factor' and not ci.compact:
+        printed = True
+        if i in ts_lab:
+            if i in ts_start:
+                ip.txt(f'{abbrev(_tsparts(nm)[0], 12):>12} |\n')
+            rowname = ts_lab[i]
+            lastgroup = None
+            if i in ts_end:
+                inter_open = True
+        elif ci is not None and ci.kind == 'factor' and not ci.compact:
             if ci.group != lastgroup:
                 ip.txt(f'{"":>12} |\n')
                 gl = _split_name(ci.group)

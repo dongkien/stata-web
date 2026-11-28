@@ -187,7 +187,7 @@ def preprocess(src):
 _PROG_RE = re.compile(r'^(?:(?:capture|captur|captu|capt|cap|quietly|qui)\s+)?program\s+(?:(?:define|defin|defi|def)\s+)?'
                       r'(?!(?:drop|dir|di|list|li|l)\b)([A-Za-z_]\w*)\s*(?:,\s*(.*))?$')
 _PREFIX_RE = re.compile(r'^(simulate|simulat|simula|simul|bootstrap|bootstr|bootst|bstrap|bs|jackknife|jackknif|jknife|'
-                        r'jack|statsby|statsb)\b')
+                        r'jack|statsby|statsb|rolling|rollin|rolli|roll)\b')
 
 
 # ---------------------------------------------------------------- interpreter
@@ -498,6 +498,11 @@ class Interp:
     def get_matrix(self, name):
         if name in self.matrices:
             return self.matrices[name]
+        m = re.match(r'^\s*([re])\((\w+)\)\s*$', name or '')
+        if m:
+            R = self.r if m.group(1) == 'r' else self.e
+            if m.group(2) in R.matrices:
+                return R.matrices[m.group(2)]
         raise StataError(f'matrix {name} not found', 111)
 
     # ---------------- random numbers
@@ -553,13 +558,17 @@ class Interp:
             raise StataError('time variable not set, use tsset varname ...', 111)
         var = d.resolve(var)
         x = d.cols[var].astype(float)
+        # Stata creates the operated variable with the default type float unless the source is double
+        as_float = d.types.get(var, 'double') != 'double'
         if op == 'S':
-            op = 'D'
+            # seasonal difference: S4.x = x - L4.x (not the fourth difference)
+            out = x - self._lag(d, x, k)
+            return out.astype(np.float32).astype(float) if as_float else out
         if op == 'D':
             out = x.copy()
             for _ in range(k):
                 out = out - self._lag(d, out, 1)
-            return out
+            return out.astype(np.float32).astype(float) if as_float else out
         lag = k if op == 'L' else -k
         return self._lag(d, x, lag)
 
@@ -1222,4 +1231,4 @@ def canon_coef(name):
 
 
 def load_commands():
-    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag  # noqa: F401
+    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag, cmds_tsreg, cmds_tsuni, cmds_var, cmds_arima  # noqa: F401

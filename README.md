@@ -56,6 +56,19 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
   - Định dạng: hàm `%w.0g` viết lại theo đúng quy tắc của Stata (khớp 1.152 giá trị thử); bảng ANOVA của `regress`,
     tiêu đề các lệnh ML theo bố cục Stata 19, `return list` đủ 16 chữ số, nhãn tương tác `c.x#c.x`, cột Beta.
   - Do-file minh họa `KTL_nentang_wooldridge`; trang `gioi-thieu.html` (lời giới thiệu và hướng dẫn sử dụng).
+- Đợt chuỗi thời gian (28/11/2026), mỗi lệnh đối chiếu với Stata MP 19:
+  - Sau hồi quy: `estat dwatson`, `estat bgodfrey`, `estat durbinalt`, `estat archlm`; `newey`, `prais` (`corc`,
+    `twostep`, `rhotype()`, `vce(robust)`), `rolling`.
+  - Đơn biến: `dfuller`, `pperron`, `dfgls`, `kpss`, `corrgram`, `ac`, `pac`, `wntestq`, `tsfilter hp/bk/cf/bw`,
+    `tssmooth ma/exponential`; `arima` (exact ML bằng Kalman filter, `sarima()`, ARMAX, `predict ..., dynamic()`,
+    `estat aroots`), `arch` (ARCH/GARCH).
+  - Đa biến: `var`, `varsoc`, `vargranger`, `varlmar`, `varstable`, `varnorm`, `irf create/table/graph`,
+    `fcast compute/graph`, `vecrank`, `vec`.
+  - Sửa lỗi cho kết quả sai mà không báo: `unem` và `L.unem` trong cùng một lệnh bị coi là trùng nên biến trễ bị bỏ;
+    `S4.x` bị tính thành sai phân bậc 4. Thêm cú pháp `L(0/2).x`, hàm ngày `tq()`, `tm()`, `td()`; tệp .dta đã
+    `tsset` tự được nhận; bảng hệ số nhóm biến trễ theo kiểu Stata (`L1.`, `L2.`); `estat ic` có `ll(null)`.
+  - Dữ liệu chuỗi thời gian của Stata: `wpi1`, `lutkepohl2`, `balance2`, `air2`, `friedman2`, `rdinc`.
+  - Do-file minh họa `KTL_chuoi_thoi_gian`.
 - Nguồn dữ liệu mẫu bổ sung: `evaluation.dta` (HISP, Gertler và cộng sự, *Impact Evaluation in Practice*, World Bank);
   `card.csv` (Card 1995) và `kielmc.csv` (Kiel và McClain 1995) qua bộ dữ liệu của Wooldridge;
   `senate.csv` (Cattaneo, Frandsen và Titiunik 2015); `luong.dta`, `luongmei.dta` là dữ liệu tổng hợp của sách;
@@ -69,9 +82,10 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - Dữ liệu không rời khỏi máy người dùng.
 
 ## Giới hạn
-- Hỗ trợ khoảng 260 lệnh (gõ `help` trên trang để xem), không phải toàn bộ Stata; không chạy `mata`, DSGE, `sem`.
-- Chưa có nhóm chuỗi thời gian (`arima`, `newey`, `prais`, `dfuller`, `var`...) và phần lớn lệnh panel mở rộng
-  (`xtabond`, `xtlogit`, `xtgls`...): dự kiến ở các đợt sau.
+- Hỗ trợ khoảng 290 lệnh (gõ `help` trên trang để xem), không phải toàn bộ Stata; không chạy `mata`, `sem`;
+  DSGE (`dsge`, `dsgenl`) dự kiến ở đợt sau.
+- Chưa có phần lớn lệnh panel mở rộng (`xtabond`, `xtlogit`, `xtgls`...); chuỗi thời gian chưa có `svar`, `egarch`,
+  `tarch`, `tssmooth hwinters`.
 - `list` nhiều biến vượt độ rộng màn hình chưa chuyển sang dạng khối như Stata; `codebook` in khác bố cục Stata 19.
 - Bộ sinh số ngẫu nhiên khác Stata: dữ liệu mô phỏng bằng `rnormal`/`runiform` cho kết quả gần nhưng không trùng từng chữ số.
 - `teffects psmatch`: sai số chuẩn theo Abadie–Imbens (2006), chưa hiệu chỉnh cho propensity score ước lượng (AI 2016).

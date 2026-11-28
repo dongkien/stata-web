@@ -316,7 +316,69 @@ def read_dta(path):
     for name, mp in (vlabs or {}).items():
         d.labels[name] = {float(k): str(v) for k, v in mp.items()}
     d.label = dlabel or ''
+    # characteristics (pandas skips them): restore tsset/xtset settings saved in the file, as Stata does
+    try:
+        chars = _read_chars(path)
+    except Exception:  # noqa: BLE001
+        chars = {}
+    dta = chars.get('_dta', {})
+    tvar = dta.get('_TStvar') or dta.get('tis')
+    pvar = dta.get('_TSpanel') or dta.get('iis') or None
+    if tvar and tvar in d.cols:
+        delta = 1.0
+        ds = dta.get('_TSdelta', '')
+        if ds:
+            try:
+                delta = _stata_hex(ds)
+            except Exception:  # noqa: BLE001
+                delta = 1.0
+        d.ts = {'panel': pvar if pvar in d.cols else None, 'time': tvar, 'delta': delta}
     return d
+
+
+def _stata_hex(s):
+    """Stata's %21x number '+1.0000000000000X+000' -> float."""
+    import re as _re
+    m = _re.match(r'^([+-])(\d)\.([0-9a-fA-F]+)X([+-]\d+)$', s.strip())
+    if not m:
+        return float(s)
+    mant = int(m.group(2)) + int(m.group(3), 16) / 16 ** len(m.group(3))
+    sign = -1 if m.group(4).startswith('-') else 1
+    v = mant * 2.0 ** (sign * int(m.group(4)[1:], 16))   # %21x: exponent is hexadecimal
+    return -v if m.group(1) == '-' else v
+
+
+def _read_chars(path):
+    """Characteristics of a .dta file (formats 117-119) as {varname: {charname: value}}."""
+    import re as _re
+    import struct as _st
+    with open(path, 'rb') as fh:
+        b = fh.read()
+    rel = _re.search(rb'<release>(\d+)</release>', b[:300])
+    if not rel:
+        return {}
+    release = int(rel.group(1))
+    lsf = b'<byteorder>LSF' in b[:300]
+    nm = 129 if release >= 118 else 33
+    i = b.find(b'<characteristics>')
+    j = b.find(b'</characteristics>', i)
+    if i < 0 or j < 0:
+        return {}
+    sec = b[i + len(b'<characteristics>'):j]
+    out = {}
+    k = 0
+    while True:
+        k = sec.find(b'<ch>', k)
+        if k < 0:
+            break
+        L = _st.unpack('<I' if lsf else '>I', sec[k + 4:k + 8])[0]
+        body = sec[k + 8:k + 8 + L]
+        v = body[:nm].split(b'\0')[0].decode('utf-8', 'replace')
+        c = body[nm:2 * nm].split(b'\0')[0].decode('utf-8', 'replace')
+        val = body[2 * nm:].split(b'\0')[0].decode('utf-8', 'replace')
+        out.setdefault(v, {})[c] = val
+        k = k + 8 + L
+    return out
 
 
 def write_dta(d, path):

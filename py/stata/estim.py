@@ -298,7 +298,9 @@ def make_ols_est(ip, f, cmdname, p, title='Linear regression'):
     est = {'names': f.names, 'b': f.b, 'V': f.V, 'colinfo': f.info, 'df_r': df_rt, 'depvar': f.depvar,
            'sample': f.mask, 'cmd': cmdname, 'stat': 't', 'vce': f.vce, 'fit': f,
            'scalars': {'N': N, 'df_m': df_m, 'df_r': df_rt, 'F': F, 'r2': r2, 'r2_a': r2a, 'rmse': rmse,
-                       'rss': f.rss, 'mss': f.mss, 'rank': k, 'll': _ols_ll(f)},
+                       'rss': f.rss, 'mss': f.mss, 'rank': k, 'll': _ols_ll(f),
+                       'll_0': (-0.5 * N * (math.log(2 * math.pi) + math.log(f.tss / N) + 1)
+                                if (not f.nocons and f.tss > 0) else np.nan)},
            'macros': {'cmd': cmdname, 'depvar': f.depvar, 'vce': f.vce if f.vce != 'ols' else 'ols',
                       'title': title, 'clustvar': getattr(f, 'clustvar', '') or '',
                       'vcetype': {'robust': 'Robust', 'cluster': 'Robust'}.get(f.vce, '')}}
@@ -2181,6 +2183,16 @@ def cmd_estat(ip, cmd, rest, by):
     parts = p.body.split()
     sub = parts[0] if parts else ''
     c = est.get('cmd')
+    if sub.startswith('dw') or sub.startswith('bgo') or sub.startswith('dur') or sub.startswith('archlm'):
+        from . import cmds_tsreg as T
+        o_ = p.opts
+        if sub.startswith('dw'):
+            return T.estat_dwatson(ip, est)
+        if sub.startswith('bgo'):
+            return T.estat_bgodfrey(ip, est, o_)
+        if sub.startswith('dur'):
+            return T.estat_durbinalt(ip, est, o_)
+        return T.estat_archlm(ip, est, o_)
     if sub.startswith('boot'):
         from .cmds_prog import estat_bootstrap
         return estat_bootstrap(ip, rest.split(',', 1)[1] if ',' in rest else '')
@@ -2206,9 +2218,14 @@ def cmd_estat(ip, cmd, rest, by):
         ip.txt('-----------------------------------------------------------------------------\n')
         ip.txt('       Model |          N   ll(null)  ll(model)      df        AIC        BIC\n')
         ip.txt('-------------+---------------------------------------------------------------\n')
+        ll0 = est['scalars'].get('ll_0', np.nan)
         ip.txt(f'{".":>12} |')
-        ip.res(f'{comma_int(n):>11}{"."[:]:>11}{g_fmt(ll, 9):>11}{k:>8}{g_fmt(-2 * ll + 2 * k, 9):>11}{g_fmt(-2 * ll + k * math.log(n), 9):>11}\n')
+        ip.res(f'{comma_int(n):>11}{g_fmt(ll0, 9) if ll0 == ll0 else ".":>11}{g_fmt(ll, 9):>11}{k:>8}'
+               f'{g_fmt(-2 * ll + 2 * k, 9):>11}{g_fmt(-2 * ll + k * math.log(n), 9):>11}\n')
         ip.txt('-----------------------------------------------------------------------------\n')
+        ip.txt('Note: BIC uses N = number of observations. See [R] IC note.\n')
+        ip.set_r(matrices={'S': E.Matrix(np.array([[n, ll0, ll, k, -2 * ll + 2 * k, -2 * ll + k * math.log(n)]]),
+                                         ['.'], ['N', 'll0', 'll', 'df', 'AIC', 'BIC'])})
         return
     if sub.startswith('sum'):
         return _estat_summarize(ip, est)

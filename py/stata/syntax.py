@@ -255,7 +255,8 @@ class Comp:
         self.tsop = tsop
 
     def key(self):
-        return (self.kind, self.var)
+        # the time-series operator is part of the identity: unem and L.unem are different terms
+        return (self.kind, self.var, self.tsop)
 
 
 def parse_comp(tok, in_interaction):
@@ -282,6 +283,20 @@ def parse_comp(tok, in_interaction):
 def parse_terms(tokens):
     """Expand varlist tokens with factor notation into a list of terms (lists of Comp)."""
     terms = []
+    # operator ranges: L(0/2).x -> x L.x L2.x ; L(1 3).x ; D(1/2).x ; L(1/2).(x y)
+    ex = []
+    for tok in tokens:
+        m = re.match(r'^([LDF])\(([^)]*)\)\.(.+)$', tok)
+        if m and '#' not in tok:
+            op, nl, rest = m.group(1), m.group(2), m.group(3)
+            vs = rest[1:-1].split() if rest.startswith('(') and rest.endswith(')') else [rest]
+            for v in vs:
+                for k in parse_numlist(nl):
+                    k = int(k)
+                    ex.append(v if k == 0 else f'{op}{"" if k == 1 else k}.{v}')
+            continue
+        ex.append(tok)
+    tokens = ex
     for tok in tokens:
         if '##' in tok:
             parts = tok.split('##')
