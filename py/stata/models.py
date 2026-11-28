@@ -6,7 +6,7 @@ from scipy import stats as sps
 from scipy import special as spc
 
 from . import expr as E
-from .design import coef_table, right_lines, Col
+from .design import coef_table, right_lines, right_lines_compact, Col
 from .errors import StataError
 from .estim import (prepare_linear, assemble, detect_omitted, full_bV, wald_test, parse_vce, cluster_ids,
                     _predict_linear, _store_rhs, sandwich, _omit_name)
@@ -224,7 +224,7 @@ def cmd_poisson(ip, cmd, rest, by):
         else:
             ip_.txt('\n')
         word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
-        right_lines(ip_, ['Poisson regression', '', '', f'{word} = {g_fmt(ll, 10)}'],
+        right_lines_compact(ip_, ['Poisson regression', '', '', f'{word} = {g_fmt(ll, 10)}'],
                     [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
                      ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
         ip_.txt('\n')
@@ -390,7 +390,7 @@ def cmd_nbreg(ip, cmd, rest, by):
         else:
             ip_.txt('\n')
         word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
-        right_lines(ip_, ['Negative binomial regression', '', 'Dispersion: mean', f'{word} = {g_fmt(ll, 10)}'],
+        right_lines_compact(ip_, ['Negative binomial regression', '', 'Dispersion: mean', f'{word} = {g_fmt(ll, 10)}'],
                     [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
                      ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
         ip_.txt('\n')
@@ -520,8 +520,9 @@ def cmd_tobit(ip, cmd, rest, by):
     sig2 = math.exp(2 * ls)
     zc = sps.norm.ppf(0.975)
     nunc, nl, nr = int(unc.sum()), int(left.sum()), int(right.sum())
-    est = {'nomargins': True, 'names': names, 'b': b, 'V': V, 'colinfo': info, 'df_r': None, 'depvar': yv, 'sample': mask,
-           'cmd': 'tobit', 'stat': 'z', 'vce': vce,
+    df_t = n - kk   # Stata 19 tobit reports t statistics with e(df_r) = N - df_m
+    est = {'nomargins': True, 'names': names, 'b': b, 'V': V, 'colinfo': info, 'df_r': df_t, 'depvar': yv,
+           'sample': mask, 'cmd': 'tobit', 'stat': 't', 'vce': vce,
            'scalars': {'N': n, 'N_unc': nunc, 'N_lc': nl, 'N_rc': nr, 'll': ll, 'll_0': ll0, 'chi2': stat,
                        'r2_p': r2p, 'df_m': kk, 'p': pv, 'sigma': math.sqrt(sig2),
                        'llopt': lo if np.isfinite(lo) else E.MISS, 'ulopt': hi if np.isfinite(hi) else E.MISS},
@@ -540,25 +541,30 @@ def cmd_tobit(ip, cmd, rest, by):
         else:
             ip_.txt('\n')
         word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
-        def row(left, key, val):
-            ip_.txt(f'{left:<48}{key:<17} = ' if key == 'Number of obs' else f'{left:<48}{key:>17} = ')
-            ip_.res(f'{val:>10}\n')
-        row('Tobit regression', 'Number of obs', comma_int(n))
-        row('', 'Uncensored', comma_int(nunc))
-        row('Limits: Lower = ' + lo_s, 'Left-censored', comma_int(nl))
-        row('        Upper = ' + hi_s, 'Right-censored', comma_int(nr))
+        vals = [comma_int(n), comma_int(nunc), comma_int(nl), comma_int(nr), f'{stat:.2f}', f'{pv:.4f}',
+                f'{r2p:.4f}']
+        W = max(len(v) for v in vals)
+        lw = max(len(lo_s), len(hi_s))
+
+        def row(left, key, val, right_key=False):
+            k = f'{key:>17}' if right_key else f'{key:<17}'
+            ip_.txt(f'{left:<{78 - 20 - W}}{k} = ')
+            ip_.res(f'{val:>{W}}\n')
+        row('Tobit regression', 'Number of obs', vals[0])
+        row('', 'Uncensored', vals[1], True)
+        row(f'Limits: Lower = {lo_s:>{lw}}', 'Left-censored', vals[2], True)
+        row(f'        Upper = {hi_s:>{lw}}', 'Right-censored', vals[3], True)
         ip_.txt('\n')
-        ip_.txt(f'{"":<48}{statlab:<17} = ')
-        ip_.res(f'{stat:>10.2f}\n')
-        ip_.txt(f'{"":<48}{"Prob > chi2":<17} = ')
-        ip_.res(f'{pv:>10.4f}\n')
-        ip_.txt(f'{word + " = " + g_fmt(ll, 10):<48}{"Pseudo R2":<17} = ')
-        ip_.res(f'{r2p:>10.4f}\n\n')
+        row('', statlab, vals[4])
+        row('', 'Prob > chi2' if not statlab.startswith('F') else 'Prob > F', vals[5])
+        row(word + ' = ' + g_fmt(ll, 10), 'Pseudo R2', vals[6])
+        ip_.txt('\n')
         if note:
             ip_.txt(f'{note:>78}\n')
+        tc = sps.t.ppf(0.975, df_t)
         aux = [[(f'var(e.{yv})', sig2, 2 * sig2 * se_ls, False,
-                 _sexp(2 * (ls - zc * se_ls)), _sexp(2 * (ls + zc * se_ls)))]]
-        coef_table(ip_, est, 'z', robust=rob, aux=aux)
+                 _sexp(2 * (ls - tc * se_ls)), _sexp(2 * (ls + tc * se_ls)))]]
+        coef_table(ip_, est, 't', robust=rob, aux=aux)
 
     def predict(ip_, kind, m_):
         xb = _predict_linear(ip_, est, 'xb')
@@ -681,7 +687,7 @@ def cmd_ologit(ip, cmd, rest, by):
         else:
             ip_.txt('\n')
         word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
-        right_lines(ip_, [title, '', '', f'{word} = {g_fmt(ll, 10)}'],
+        right_lines_compact(ip_, [title, '', '', f'{word} = {g_fmt(ll, 10)}'],
                     [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
                      ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
         ip_.txt('\n')
@@ -861,7 +867,7 @@ def cmd_mlogit(ip, cmd, rest, by):
         else:
             ip_.txt('\n')
         word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
-        right_lines(ip_, ['Multinomial logistic regression', '', '', f'{word} = {g_fmt(ll, 10)}'],
+        right_lines_compact(ip_, ['Multinomial logistic regression', '', '', f'{word} = {g_fmt(ll, 10)}'],
                     [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
                      ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
         ip_.txt('\n')

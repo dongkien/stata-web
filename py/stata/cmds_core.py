@@ -445,12 +445,28 @@ def cmd_ereturn(ip, cmd, rest, by):
         ip.est = None
 
 
+def _full_prec(v):
+    """Stata 17+ return list shows scalars with 16 significant digits (no leading zero)."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if v != v or v >= 8.988e307:
+        return '.'
+    t = '%.16g' % v
+    if t.startswith('0.'):
+        t = t[1:]
+    elif t.startswith('-0.'):
+        t = '-' + t[2:]
+    return t
+
+
 def _list_results(ip, R, k):
     if R.scalars:
         ip.txt('\nscalars:\n')
         for n, v in R.scalars.items():
-            ip.txt(f'{k + "(" + n + ")":>22} = ')
-            ip.res((v if isinstance(v, str) else fmt_num(v, '%10.0g').strip()) + '\n')
+            ip.txt(f'{k + "(" + n + ")":>22} =  ')
+            ip.res((v if isinstance(v, str) else _full_prec(v)) + '\n')
     macros = {n: v for n, v in R.macros.items() if not n.startswith('__')}
     if macros:
         ip.txt('\nmacros:\n')
@@ -955,13 +971,13 @@ def cmd_type(ip, cmd, rest, by):
 
 
 HELP = {
-    'Dữ liệu': 'use, save, import excel/delimited, export excel/delimited, webuse, merge, append, collapse, reshape*, describe, codebook, list, browse, count, misstable, xtset, tsset',
+    'Dữ liệu': 'use, save, import excel/delimited, export excel/delimited, sysuse/webuse (auto, lifeexp, nlswork), bcuse (khoảng 60 bộ Wooldridge), merge, append, collapse, reshape*, describe, codebook, list, browse, count, misstable, xtset, tsset',
     'Biến': 'generate, replace, egen, drop, keep, rename, order, sort, gsort, label, recode, encode, decode, destring, tostring, split, format, duplicates, expand, fillin, contract, tsfill, winsor2, egen concat/rowfirst/rowlast/rowmedian/anymatch/anycount',
-    'Mô tả': 'summarize [, detail], tabulate [, row col chi2], table [, statistic() nototals], tabstat, ttest, mean, correlate, pwcorr, xtsum, xtdescribe',
-    'Đồ thị': 'histogram, kdensity, scatter, twoway (scatter/line/connected/lfit/qfit/lfitci/rcap/rarea/bar/function), graph box/bar/matrix/combine/export, coefplot, marginsplot, rvfplot, pnorm, qnorm',
-    'Hồi quy': 'regress, predict, xtreg fe/re/be, reghdfe, areg, logit, probit, test, testparm, lincom, margins [, dydx(*) at() ], hausman, estat hettest/imtest/ovtest/vif/ic',
+    'Mô tả': 'summarize [, detail], tabulate [, row col chi2], table [, statistic() nototals], tabstat, ttest, ttesti, sdtest, sdtesti, robvar, prtest, prtesti, ranksum, signrank, kwallis, swilk, sktest, mean, proportion, centile, inspect, correlate, pwcorr, spearman, ktau, anova, oneway, xtsum, xtdescribe, power onemean/twomeans',
+    'Đồ thị': 'histogram, kdensity, scatter, twoway (scatter/line/connected/lfit/qfit/lfitci/rcap/rarea/bar/function), graph box/bar/matrix/combine/export, coefplot, marginsplot, rvfplot, rvpplot, avplot, avplots, lvr2plot, pnorm, qnorm',
+    'Hồi quy': 'regress, predict (xb, residuals, stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta()), dfbeta, xtreg fe/re/be/mle, reghdfe, areg, logit, probit, qreg, sqreg, bsqreg, iqreg, rreg, test, testparm, testnl, lincom, nlcom, lrtest, margins [, dydx(*) at() atmeans], hausman, estat hettest [, rhs iid fstat]/imtest/ovtest/vif/ic',
     'Biến rời rạc': 'poisson [, irr exposure() offset()], nbreg, ppmlhdfe (gravity, absorb()), tobit [, ll() ul()], ologit, oprobit, mlogit [, baseoutcome() rrr]',
-    'IV': 'ivregress 2sls [, first], ivreg2, estat firststage/endogenous/overid, weakivtest',
+    'IV': 'ivregress 2sls/liml/gmm [, first wmatrix() igmm], ivreg2, estat firststage/endogenous/overid, weakivtest',
     'RDD': 'rdrobust, rdbwselect, rdplot, rddensity',
     'PSM': 'psmatch2, pstest, psgraph, teffects psmatch, kmatch',
     'DID': 'didregress, xtdidregress, estat ptrend/trendplots/granger, csdid* (+ csdid_estat, csdid_plot), sdid, bacondecomp, did_imputation*',
@@ -969,7 +985,7 @@ HELP = {
     'RCT': 'ritest, ttest, regress',
     'Độ vững, ML': 'psacalc delta, sensemakr (R2yd.x, RV_q, RV_qa), ddml* (partial, learner reg)',
     'Bảng kết quả': 'eststo, esttab, estout, estpost, estimates store/restore/table, outreg2',
-    'Lập trình': 'local, global, scalar, matrix (+ - *), display, foreach, forvalues, while, continue, if/else, quietly, capture [noisily], by/bysort, preserve/restore, tempfile, postfile, file, do, log',
+    'Lập trình': 'program define ... end (rclass, eclass), args, syntax, marksample, gettoken, tokenize, return/ereturn (scalar, local, matrix, post), simulate, bootstrap, jackknife, statsby, estat bootstrap, drawnorm, set seed, local, global, scalar, matrix (+ - *), display, foreach, forvalues, while, continue, if/else, quietly, capture [noisily], by/bysort, preserve/restore, tempfile, postfile, file, do, log',
 }
 
 
@@ -984,12 +1000,15 @@ def cmd_help(ip, cmd, rest, by):
             out.txt(f"{full}: lệnh có trong Stata Web. Cú pháp theo Stata gốc; xem tài liệu Stata: https://www.stata.com/manuals/\n")
         else:
             out.err(f"help for {name} not found\n")
+            out.txt(f"({name} chưa có trong Stata Web. Gõ  help  để xem danh sách lệnh; "
+                    f"phần cần lệnh này hãy chạy trên Stata.)\n")
         return
-    out.txt('Stata Web — các lệnh được hỗ trợ (theo nhóm)\n' + '-' * 78 + '\n')
+    out.txt('Stata Web: các lệnh được hỗ trợ (theo nhóm)\n' + '-' * 78 + '\n')
     for k, v in HELP.items():
         out.res(f'{k:>14}') ; out.txt(' │ ')
         line, first = '', True
-        for w in v.split(', '):
+        # split at top-level commas only, so "table [, statistic()]" stays on one line
+        for w in [x.strip() for x in split_top(v, ',') if x.strip()]:
             if len(line) + len(w) > 58:
                 out.txt(('' if first else ' ' * 17) + line.rstrip(', ') + '\n'); line, first = '', False
             line += w + ', '

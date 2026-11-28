@@ -6,7 +6,7 @@ import numpy as np
 from scipy import stats as sps
 
 from . import expr as E
-from .design import build_design, mark_collinear, coef_table, right_lines, Col, expand_plain
+from .design import build_design, mark_collinear, coef_table, right_lines, right_lines_compact, Col, expand_plain
 from .errors import StataError
 from .fmt import g_fmt, fmt_num, comma_int, abbrev, num_to_macro
 from .interp import command, alias, canon_coef
@@ -72,9 +72,21 @@ class Fit:
     pass
 
 
+def depvar_values(ip, d, tok):
+    """Dependent variable, also with time-series operators (D.y, L2.y, S.y)."""
+    if re.match(r'^[LlDdFfSs]\d*\.', tok) or re.match(r'^[LlDdFfSs]\d*[LlDdFfSs]\d*\.', tok):
+        comp = parse_terms([tok])[0][0]
+        if comp.tsop:
+            var = d.resolve(comp.var)
+            op, k = comp.tsop
+            name = f'{op}{"" if k == 1 else k}.{var}'
+            return name, np.asarray(ip.ts_op(E.Ctx(ip, d), op, k, var), dtype=float)
+    v = d.resolve(tok)
+    return v, d.cols[v].astype(float)
+
+
 def prepare_linear(ip, p, d, rhs_tokens, depvar_tok, extra_mask=None, nocons=False, override=None):
-    y_var = d.resolve(depvar_tok)
-    y = d.cols[y_var].astype(float)
+    y_var, y = depvar_values(ip, d, depvar_tok)
     mask = ip.mark(p, d)
     if extra_mask is not None:
         mask &= extra_mask
@@ -304,7 +316,7 @@ def make_ols_est(ip, f, cmdname, p, title='Linear regression'):
                      (f'F({df_m}, {df_rt})', fmt_num(F, '%10.2f').strip() if F == F else '.'),
                      ('Prob > F', fmt_num(pF, '%10.4f').strip() if pF == pF else '.'),
                      ('R-squared', f'{r2:.4f}'),
-                     ('Root MSE', g_fmt(rmse, 9) if rmse == rmse else '.')]
+                     ('Root MSE', g_fmt(rmse, 7) if rmse == rmse else '.')]
             if f.vce == 'ols':
                 right.insert(4, ('Adj R-squared', f'{r2a:.4f}'))
             right_lines(ip_, [title], right)
@@ -336,20 +348,20 @@ def _anova_header(ip, f, F, pF, r2, r2a, rmse):
     ip.res(f'{fmt_num(F, "%9.2f").strip() if F == F else ".":>9}\n')
     ms_m = f.mss / df_m if df_m > 0 else np.nan
     ip.txt('       Model |')
-    ip.res(f' {g_fmt(f.mss, 10):>11}{df_m:>11}{g_fmt(ms_m, 10):>12}')
+    ip.res(f'{g_fmt(f.mss, 11):>12}{df_m:>10}{g_fmt(ms_m, 11):>12}')
     ip.txt('   Prob > F        = ')
     ip.res(f'{fmt_num(pF, "%9.4f").strip() if pF == pF else ".":>9}\n')
     ip.txt('    Residual |')
-    ip.res(f' {g_fmt(f.rss, 10):>11}{df_r:>11}{g_fmt(f.rss / df_r if df_r > 0 else np.nan, 10):>12}')
+    ip.res(f'{g_fmt(f.rss, 11):>12}{df_r:>10}{g_fmt(f.rss / df_r if df_r > 0 else np.nan, 11):>12}')
     ip.txt('   R-squared       = ')
     ip.res(f'{r2:>9.4f}\n')
     ip.txt('-------------+----------------------------------   Adj R-squared   = ')
     ip.res(f'{r2a:>9.4f}\n')
     tdf = N - 1 if not f.nocons else N
     ip.txt('       Total |')
-    ip.res(f' {g_fmt(f.tss, 10):>11}{tdf:>11}{g_fmt(f.tss / tdf, 10):>12}')
+    ip.res(f'{g_fmt(f.tss, 11):>12}{tdf:>10}{g_fmt(f.tss / tdf, 11):>12}')
     ip.txt('   Root MSE        = ')
-    ip.res(f'{g_fmt(rmse, 9):>9}\n\n')
+    ip.res(f'{g_fmt(rmse, 7):>9}\n\n')
 
 
 def _predict_linear(ip, est, kind, override=None):
@@ -387,9 +399,24 @@ def _predict_linear(ip, est, kind, override=None):
     if kind in ('xb', None, ''):
         return xb
     if kind in ('residuals', 'resid', 'res', 'r'):
-        y = d.cols[est['depvar']]
+        _, y = depvar_values(ip, d, est['depvar'])
         return y - xb
+    full = _diag_kind(kind)
+    if full and est.get('cmd') == 'regress' and est.get('fit') is not None:
+        from .cmds_diag import regress_predict
+        return regress_predict(ip, est, full, getattr(ip, '_predict_arg', None))
     raise StataError(f'predict option {kind} not supported', 198)
+
+
+def _diag_kind(kind):
+    """Full name of a regress diagnostic predict option (with Stata abbreviations)."""
+    if not kind:
+        return None
+    for full, mn in (('stdp', 4), ('stdf', 4), ('cooksd', 4), ('leverage', 3), ('hat', 3),
+                     ('rstandard', 4), ('rstudent', 4), ('dfbeta', 3)):
+        if full.startswith(kind) and len(kind) >= mn:
+            return 'leverage' if full == 'hat' else full
+    return None
 
 
 def _store_rhs(est, toks, cols, d):
@@ -438,13 +465,16 @@ def _regress_impl(ip, rest, extra):
         mask &= (cx != '') if d.isstr(cv) else ~np.isnan(cx)
     fit = ols_core(ip, d, y, cols, mask, w, wtype, vce, clv, nocons)
     fit.depvar = yv
+    if wtype == 'aweight':
+        from .cmds_core import _full_prec
+        ip.txt(f'(sum of wgt is {_full_prec(float(np.sum(w[fit.mask])))})\n')
     est = make_ols_est(ip, fit, 'regress', p)
     _store_rhs(est, toks[1:], cols, d)
     if p.opts.has('beta'):
         X = fit.Xfull
-        sdx = np.array([np.sqrt(np.cov(X[:, j])) if fit.info[j].kind != 'cons' else np.nan
+        sdx = np.array([np.sqrt(np.cov(X[:, j], aweights=fit.wn)) if fit.info[j].kind != 'cons' else np.nan
                         for j in range(X.shape[1])])
-        sdy = np.sqrt(np.cov(fit.y))
+        sdy = np.sqrt(np.cov(fit.y, aweights=fit.wn))
         est['beta'] = fit.b * sdx / sdy
     ip.set_estimation(est)
     est['replay'](ip)
@@ -469,13 +499,19 @@ def cmd_predict(ip, cmd, rest, by):
     fn = ip.est.get('predict')
     if fn is None:
         raise StataError('predict not available after ' + ip.est.get('cmd', ''), 198)
+    ip._predict_arg = p.opts.get(kind) if kind else None
+    if kind is None and ip.est.get('cmd') == 'regress':
+        ip.txt('(option xb assumed; fitted values)\n')
     vals = fn(ip, kind, None)
     mask = ip.mark(p)
     vals = np.where(mask, vals, np.nan)
     d.add_var(name, vals, typ or 'float')
-    lab = {'xb': 'Linear prediction', None: 'Fitted values', 'residuals': 'Residuals', 'pr': 'Pr(' + ip.est.get('depvar', '') + ')'}
+    dk = _diag_kind(kind)
     if kind in (None, 'xb'):
         d.varlab[name] = 'Fitted values' if ip.est.get('cmd') in ('regress',) else 'Linear prediction'
+    elif dk:
+        from .cmds_diag import REG_KINDS
+        d.varlab[name] = REG_KINDS[dk] + (f' {ip._predict_arg}' if dk == 'dfbeta' else '')
     elif kind and kind.startswith('r'):
         d.varlab[name] = 'Residuals'
     elif kind == 'pr':
@@ -506,6 +542,16 @@ def cmd_xtreg(ip, cmd, rest, by):
         est = _xtreg_fe(ip, d, y, yv, cols, mask, w, wtype, vce, clv, ivar)
     elif model == 'be':
         est = _xtreg_be(ip, d, y, yv, cols, mask, ivar)
+    elif model == 'mle':
+        from .xtmle import xtreg_mle
+        if vce != 'ols':
+            raise StataError('xtreg, mle: vce(robust) and vce(cluster) are not available in Stata Web', 198)
+        est = xtreg_mle(ip, p, d, y, yv, cols, mask, ivar)
+        est['predict'] = lambda ip_, kind, m_: _predict_linear(ip_, est, kind if kind in (None, '', 'xb') else 'bad')
+        _store_rhs(est, toks[1:], cols, d)
+        ip.set_estimation(est)
+        est['show_replay'](ip)
+        return
     else:
         est = _xtreg_re(ip, d, y, yv, cols, mask, vce, clv, ivar)
     _store_rhs(est, toks[1:], cols, d)
@@ -958,7 +1004,7 @@ def cmd_reghdfe(ip, cmd, rest, by):
             left.append(f'Number of clusters ({clv}) = {comma_int(Gc):>10}')
         else:
             left.append('')
-        right.append(('Root MSE', g_fmt(math.sqrt(s2), 9)))
+        right.append(('Root MSE', g_fmt(math.sqrt(s2), 7)))
         right_lines(ip_, left, right)
         ip_.txt('\n')
         if Gc:
@@ -1069,9 +1115,23 @@ def cmd_ivregress(ip, cmd, rest, by):
     Zf = np.column_stack([iv.Z, iv.X1])
     n = iv.n
     k = X.shape[1]
+    method = method.lower()
+    if method not in ('2sls', 'gmm', 'liml'):
+        raise StataError(f'unknown estimator {method}; use 2sls, liml or gmm', 198)
     b_act, e, Xh, A = tsls(iv.y, X, Zf)
+    gmm_w = None
+    if method == 'gmm':
+        b_act, e, V_act, gmm_w = _iv_gmm(ip, p, iv, X, Zf, b_act, e, small)
+        if p.opts.get('vce') is None and gmm_w != 'Unadjusted':
+            iv.vce = 'cluster' if gmm_w.startswith('Cluster') else 'robust'
+        if gmm_w.startswith('Cluster') and iv.cluster is None:
+            iv.vce = 'cluster'
+    elif method == 'liml':
+        b_act, e, Xh, A = _iv_liml(iv, X, Zf)
     rss = float(e @ e)
-    if iv.vce == 'ols':
+    if method == 'gmm':
+        pass
+    elif iv.vce == 'ols':
         s2 = rss / (n - k) if small else rss / n
         V_act = s2 * A
     elif iv.vce == 'robust':
@@ -1098,6 +1158,7 @@ def cmd_ivregress(ip, cmd, rest, by):
         stat, dfm, pv = wald_test(b, V, slopes)
     est = {'names': names, 'b': b, 'V': V, 'colinfo': info, 'df_r': dft, 'depvar': iv.yv, 'sample': iv.mask,
            'cmd': 'ivregress', 'stat': 't' if small else 'z', 'vce': iv.vce, 'iv': iv, 'small': small,
+           'iv_method': method,
            'scalars': {'N': n, 'r2': r2 if r2 > 0 else np.nan, 'rmse': rmse, 'rss': rss, 'df_m': dfm,
                        'chi2' if not small else 'F': stat},
            'macros': {'cmd': 'ivregress', 'depvar': iv.yv, 'instd': ' '.join(iv.names_y2[j] for j in iv.a2),
@@ -1113,8 +1174,14 @@ def cmd_ivregress(ip, cmd, rest, by):
         right = [('Number of obs', comma_int(n)),
                  (f'Wald chi2({dfm})' if not small else f'F({dfm}, {dft})', f'{stat:.2f}'),
                  ('Prob > chi2' if not small else 'Prob > F', f'{pv:.4f}'),
-                 ('R-squared', f'{r2:.4f}' if r2 > 0 else '.'), ('Root MSE', g_fmt(rmse, 9))]
-        right_lines(ip_, ['Instrumental variables 2SLS regression'], right)
+                 ('R-squared', f'{r2:.4f}' if r2 > 0 else '.'),
+                 ('Root MSE', g_fmt(rmse, 7))]
+        if True:   # Stata 19 layout for 2sls, liml and gmm
+            left = [f'Instrumental-variables {method.upper()} regression', '', '', '',
+                    f'GMM weight matrix: {gmm_w}' if gmm_w else '']
+            for i_, (k_, v_) in enumerate(right):
+                ip_.txt(f'{left[i_]:<50}{k_:<15} = ')
+                ip_.res(f'{v_:>10}\n')
         ip_.txt('\n')
         if G:
             msg = f'(Std. err. adjusted for {comma_int(G)} clusters in {iv.clv})'
@@ -1130,6 +1197,95 @@ def cmd_ivregress(ip, cmd, rest, by):
         _ivregress_first(ip, iv)
     ip.set_estimation(est)
     replay(ip)
+
+
+def _iv_gmm(ip, p, iv, X, Zf, b0, e0, small):
+    """Two-step (or iterated) GMM as ivregress gmm. Returns b, e, V, weight-matrix label."""
+    n = iv.n
+    wm = (p.opts.get('wmatrix') or 'robust').split()
+    wkind = wm[0].lower() if wm else 'robust'
+    if wkind.startswith('cl'):
+        wkind = 'cluster'
+        if iv.cluster is None:
+            iv.cluster, iv.clname = cluster_ids(ip.data, wm[1], iv.mask)
+            iv.clv = wm[1]
+    elif wkind.startswith('un'):
+        wkind = 'unadjusted'
+    else:
+        wkind = 'robust'
+
+    def Smat(e):
+        if wkind == 'unadjusted':
+            return float(e @ e) / n * (Zf.T @ Zf) / n
+        if wkind == 'cluster':
+            G = int(iv.cluster.max()) + 1
+            sc = np.zeros((G, Zf.shape[1]))
+            np.add.at(sc, iv.cluster, Zf * e[:, None])
+            return sc.T @ sc / n
+        return (Zf * (e ** 2)[:, None]).T @ Zf / n
+    ZX = Zf.T @ X / n
+    Zy = Zf.T @ iv.y / n
+
+    def step(e):
+        W = np.linalg.pinv(Smat(e))
+        M = np.linalg.pinv(ZX.T @ W @ ZX)
+        b = M @ (ZX.T @ W @ Zy)
+        return b, W, M
+    b, W, M = step(e0)
+    e = iv.y - X @ b
+    if p.opts.has('igmm'):
+        for it in range(1, 501):
+            b_new, W_new, M = step(e)
+            db = float(np.sqrt(np.sum((b_new - b) ** 2)))
+            dW = float(np.sqrt(np.sum((W_new - W) ** 2)))
+            b, W = b_new, W_new
+            e = iv.y - X @ b
+            ip.txt(f'Iteration {it}: Change in beta = {db:10.3e}   change in W = {dW:10.3e}\n')
+            if db < 1e-6 and dW < 1e-6:
+                break
+        ip.txt('\n')
+    # VCE: same type as the weight matrix unless vce() is given
+    vk = (p.opts.get('vce') or wkind).split()[0].lower()
+    S2 = None
+    if vk.startswith('un'):
+        S2 = float(e @ e) / n * (Zf.T @ Zf) / n
+    elif vk.startswith('cl'):
+        G = int(iv.cluster.max()) + 1
+        sc = np.zeros((G, Zf.shape[1]))
+        np.add.at(sc, iv.cluster, Zf * e[:, None])
+        S2 = sc.T @ sc / n
+    else:
+        S2 = (Zf * (e ** 2)[:, None]).T @ Zf / n
+    V = M @ (ZX.T @ W @ S2 @ W @ ZX) @ M / n
+    if small:
+        V = V * n / (n - X.shape[1])
+    lab = {'unadjusted': 'Unadjusted', 'robust': 'Robust', 'cluster': f'Cluster ({iv.clv})'}[wkind]
+    iv.gmm_W = W
+    iv.gmm_e = e
+    return b, e, V, lab
+
+
+def _iv_liml(iv, X, Zf):
+    """LIML as a k-class estimator; returns b, e, Xh (k-class instruments), A = (X'(I - k M_Z)X)^-1."""
+    n = iv.n
+    Yall = np.column_stack([iv.y, iv.Y2])
+
+    def resid(M, Y):
+        if M.shape[1] == 0:
+            return Y
+        return Y - M @ np.linalg.lstsq(M, Y, rcond=None)[0]
+    Wz = resid(Zf, Yall)
+    W1 = resid(iv.X1, Yall)
+    A1 = W1.T @ W1
+    Az = Wz.T @ Wz
+    kappa = float(np.min(np.real(np.linalg.eigvals(np.linalg.solve(Az, A1)))))
+    MzX = resid(Zf, X)
+    Xh = X - kappa * MzX
+    A = np.linalg.pinv(Xh.T @ X)
+    b = A @ (Xh.T @ iv.y)
+    e = iv.y - X @ b
+    iv.kappa = kappa
+    return b, e, Xh, A
 
 
 def _ivregress_first(ip, iv):
@@ -1162,7 +1318,7 @@ def _ivregress_first(ip, iv):
         dfr = n - k if iv.cluster is None else int(iv.cluster.max())
         F, dfm, pF = wald_test(bj, Vj, slopes, dfr)
         ip.txt('\n')
-        right_lines(ip, [], [None, ('Number of obs', comma_int(n)), (f'F({dfm}, {dfr})', f'{F:.2f}'),
+        right_lines_compact(ip, [], [('Number of obs', comma_int(n)), (f'F({dfm}, {dfr})', f'{F:.2f}'),
                              ('Prob > F', f'{pF:.4f}'), ('R-squared', f'{r2:.4f}'),
                              ('Adj R-squared', f'{r2a:.4f}'), ('Root MSE', f'{math.sqrt(rss / (n - k)):.4f}')])
         ip.txt('\n')
@@ -1751,7 +1907,7 @@ def cmd_logit(ip, cmd, rest, by):
                 ip_.txt(f'Iteration {i}:  Log likelihood = ')
                 ip_.res(f'{g_fmt(l, 10)}\n')
         ip_.txt('\n')
-        right_lines(ip_, [title, '', '', f'Log likelihood = {g_fmt(ll, 10)}'],
+        right_lines_compact(ip_, [title, '', '', f'Log likelihood = {g_fmt(ll, 10)}'],
                     [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
                      ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
         ip_.txt('\n')
@@ -1799,11 +1955,27 @@ def _parse_lincomb(ip, s, names, with_const=False):
                 t = a
         t = t.strip()
         t = re.sub(r'^_b\[(.*)\]$', r'\1', t)
-        key = ip.match_coef(t)
+        key = _match_eqcoef(ip, t, names)
         if key is None:
             raise StataError(f'{t} not found', 111)
         R[names.index(key)] += (-coef if sign == '-' else coef)
     return (R, const) if with_const else R
+
+
+def _match_eqcoef(ip, t, names):
+    """Coefficient lookup honouring equation names: [eq]x or eq:x (sqreg, mlogit)."""
+    m = re.match(r'^\[([^\]]+)\](.+)$', t.strip())
+    if m:
+        t = f'{m.group(1).strip()}:{m.group(2).strip()}'
+    if ':' in t:
+        eq, nm = t.split(':', 1)
+        c = canon_coef(nm.strip())
+        for n in names:
+            if ':' in n:
+                e2, n2 = n.split(':', 1)
+                if e2 == eq.strip() and canon_coef(n2) == c:
+                    return n
+    return ip.match_coef(t)
 
 
 @command('test')
@@ -1841,7 +2013,7 @@ def cmd_test(ip, cmd, rest, by):
     else:
         toks = split_top(s)
         for t in toks:
-            key = ip.match_coef(t)
+            key = _match_eqcoef(ip, t, names)
             if key is None:
                 raise StataError(f'{t} not found', 111)
             R = np.zeros(len(names))
@@ -2009,6 +2181,9 @@ def cmd_estat(ip, cmd, rest, by):
     parts = p.body.split()
     sub = parts[0] if parts else ''
     c = est.get('cmd')
+    if sub.startswith('boot'):
+        from .cmds_prog import estat_bootstrap
+        return estat_bootstrap(ip, rest.split(',', 1)[1] if ',' in rest else '')
     if c in ('ivregress',) and sub.startswith('first'):
         return estat_firststage(ip)
     if c in ('ivregress',) and sub.startswith('endog'):
@@ -2016,7 +2191,7 @@ def cmd_estat(ip, cmd, rest, by):
     if c in ('ivregress',) and sub.startswith('overid'):
         return _estat_overid(ip)
     if sub.startswith('hett'):
-        return _estat_hettest(ip)
+        return _estat_hettest(ip, rest.strip()[len(sub):])
     if sub.startswith('imt'):
         return _estat_imtest(ip, p.opts.has('white'))
     if sub.startswith('ovt'):
@@ -2046,6 +2221,24 @@ def cmd_estat(ip, cmd, rest, by):
 def _estat_overid(ip):
     est = ip.est
     iv = est['iv']
+    if est.get('iv_method') == 'gmm':
+        L1, ke = iv.Z.shape[1], iv.Y2.shape[1]
+        if L1 <= ke:
+            ip.txt('\n  Test of overidentifying restriction:\n  (model is exactly identified)\n')
+            return
+        Zf = np.column_stack([iv.Z, iv.X1])
+        e = iv.gmm_e
+        n = iv.n
+        g = Zf.T @ e / n
+        J = float(n * g @ iv.gmm_W @ g)   # weight matrix used by the estimator
+        df = L1 - ke
+        ip.txt("\n  Test of overidentifying restriction:\n\n  Hansen's J chi2(" + str(df) + ') = ')
+        ip.res(f'{g_fmt(J, 8):>7}')
+        ip.txt(' (p = ')
+        ip.res(f'{sps.chi2.sf(J, df):.4f}')
+        ip.txt(')\n')
+        ip.set_r(scalars={'HansenJ': J, 'p_HansenJ': sps.chi2.sf(J, df), 'df': df})
+        return
     X = np.column_stack([iv.Y2, iv.X1])
     Zf = np.column_stack([iv.Z, iv.X1])
     b, e, _, _ = tsls(iv.y, X, Zf)
@@ -2084,29 +2277,64 @@ def _estat_summarize(ip, est):
     ip.txt('  -------------------------------------------------------------\n')
 
 
-def _estat_hettest(ip):
+def _estat_hettest(ip, args=''):
+    """estat hettest [varlist] [, rhs iid fstat]: Breusch-Pagan / Cook-Weisberg test."""
     est = ip.est
     f = est.get('fit')
     if f is None:
         raise StataError('estat hettest only after regress', 321)
+    pp = parse_command(args)
     e = f.e
     n = len(e)
     yhat = f.y - e
-    s2 = float(e @ e) / n
-    z = e ** 2 / s2
-    Xz = np.column_stack([yhat, np.ones(n)])
-    bz = np.linalg.lstsq(Xz, z, rcond=None)[0]
+    toks = split_top(pp.body)
+    if pp.opts.has('mtest', 1):
+        raise StataError('estat hettest, mtest is not available in Stata Web', 198)
+    if pp.opts.has('rhs'):
+        Z = f.Xfull[:, [j for j in f.active if f.info[j].kind != 'cons']]
+        vlab = 'Variables: All independent variables'
+    elif toks:
+        d = ip.data
+        cols, _ = build_design(ip, d, toks, np.ones(d.n, dtype=bool))
+        Z = np.column_stack([c.values[f.mask] for c in cols])
+        vlab = 'Variables: ' + ' '.join(toks)
+    else:
+        Z = yhat[:, None]
+        vlab = f'Variable: Fitted values of {est["depvar"]}'
+    fstat = pp.opts.has('fstat', 1)
+    iid = pp.opts.has('iid') or fstat
+    Xz = np.column_stack([Z, np.ones(n)])
+    q = int(np.linalg.matrix_rank(Z))
+    e2 = e ** 2
+    bz = np.linalg.lstsq(Xz, e2, rcond=None)[0]
     fit_ = Xz @ bz
-    ess = float(np.sum((fit_ - z.mean()) ** 2))
-    chi2 = ess / 2
-    pv = sps.chi2.sf(chi2, 1)
-    ip.txt('\nBreusch–Pagan/Cook–Weisberg test for heteroskedasticity \nAssumption: Normal error terms\n')
-    ip.txt(f'Variable: Fitted values of {est["depvar"]}\n\nH0: Constant variance\n\n')
-    ip.txt('    chi2(1) = ')
-    ip.res(f'{chi2:7.2f}\n')
-    ip.txt('Prob > chi2 = ')
-    ip.res(f'{pv:7.4f}\n')
-    ip.set_r(scalars={'chi2': chi2, 'df': 1, 'p': pv})
+    ess = float(np.sum((fit_ - e2.mean()) ** 2))
+    rssz = float(np.sum((e2 - fit_) ** 2))
+    ip.txt('\nBreusch–Pagan/Cook–Weisberg test for heteroskedasticity \n')
+    ip.txt('Assumption: ' + ('i.i.d. error terms' if iid else 'Normal error terms') + '\n')
+    ip.txt(vlab + '\n\nH0: Constant variance\n\n')
+    if fstat:
+        df2 = n - q - 1
+        F = (ess / q) / (rssz / df2)
+        pv = sps.f.sf(F, q, df2)
+        lab1, lab2 = f'F({q}, {df2})', 'Prob > F'
+        stat = F
+        ip.set_r(scalars={'F': F, 'df_m': q, 'df_r': df2, 'p': pv})
+    else:
+        if iid:
+            chi2 = n * ess / (ess + rssz)
+        else:
+            s2 = float(e @ e) / n
+            chi2 = ess / s2 ** 2 / 2
+        pv = sps.chi2.sf(chi2, q)
+        lab1, lab2 = f'chi2({q})', 'Prob > chi2'
+        stat = chi2
+        ip.set_r(scalars={'chi2': chi2, 'df': q, 'p': pv})
+    w = max(len(lab1), len(lab2))
+    ip.txt(f'{lab1:>{w}} = ')
+    ip.res(f'{stat:6.2f}\n')
+    ip.txt(f'{lab2:>{w}} = ')
+    ip.res(f'{pv:6.4f}\n')
 
 
 def _estat_imtest(ip, white):
@@ -2193,7 +2421,7 @@ def _estat_ovtest(ip):
     ip.txt('H0: Model has no omitted variables\n\n')
     ip.txt(f'F(3, {df2}) = ')
     ip.res(f'{F:6.2f}\n')
-    ip.txt('   Prob > F = ')
+    ip.txt(f'{"Prob > F":>{len(f"F(3, {df2})")}} = ')
     ip.res(f'{pv:6.4f}\n')
     ip.set_r(scalars={'F': F, 'df': 3, 'df_r': df2, 'p': pv})
 
@@ -2255,8 +2483,13 @@ def cmd_margins(ip, cmd, rest, by):
             scen = [({var: np.full(d.n, v)}, f'{var} = {g_fmt(v)}')]
             at_list = [(var, v)]
     over_var = None
+    atmeans = p.opts.has('atmeans', 5)
     if over_terms:
         over_var = d.resolve(over_terms[0].replace('i.', ''))
+        fvars_ = [d.resolve(c.var) for t in parse_terms(expand_plain(d, est['rhs_tokens'])) for c in t
+                  if c.kind == 'i']
+        if over_var not in fvars_:
+            raise StataError(f'factor {over_terms[0].replace("i.", "")} not found in list of covariates', 322)
         lv = est.get('levels', {}).get(over_var) or sorted(np.unique(d.cols[over_var][sample]).tolist())
         scen = [({over_var: np.full(d.n, l)}, l) for l in lv]
     # dydx(): one or more variables, dydx(*) / dydx(_all) = every regressor; factor variables give the
@@ -2308,15 +2541,25 @@ def cmd_margins(ip, cmd, rest, by):
             return sps.norm.pdf(xb)
         return np.ones_like(xb)
     bmap = {canon_coef(n): i for i, n in enumerate(names)}
+    # atmeans: continuous covariates at their sample means, factor indicators at their sample proportions
+    mean_ov = {}
+    if atmeans:
+        for v in cont_vars:
+            if v not in fac_vars:
+                mean_ov[v] = np.full(d.n, float(np.mean(d.cols[v][sample].astype(float))))
 
     def grad_rows(override):
-        cols, _ = build_design(ip, d, est['rhs_tokens'], np.ones(d.n, dtype=bool), override=override,
+        ov_all = dict(mean_ov)
+        ov_all.update(override or {})
+        cols, _ = build_design(ip, d, est['rhs_tokens'], np.ones(d.n, dtype=bool), override=ov_all or None,
                                levels_from=est.get('levels'))
         G = np.zeros((d.n, len(names)))
         for c in cols:
             key = canon_coef(c.name)
             if key in bmap:
                 G[:, bmap[key]] = np.nan_to_num(c.values)
+                if atmeans and c.kind == 'factor' and not any(v in (override or {}) for v in (c.vars or [])):
+                    G[:, bmap[key]] = float(np.mean(np.nan_to_num(c.values)[sample]))
         if '_cons' in bmap:
             G[:, bmap['_cons']] = 1.0
         return G
@@ -2338,8 +2581,8 @@ def cmd_margins(ip, cmd, rest, by):
                 g = (f(xb)[:, None] * G).mean(axis=0)
             elif it[2] is None:
                 xv = it[1]
-                x0 = d.cols[xv].astype(float)
-                h = 1e-4 * (np.nanstd(x0[sample]) + 1e-8)
+                x0 = mean_ov.get(xv, d.cols[xv].astype(float))
+                h = 1e-4 * (np.nanstd(d.cols[xv].astype(float)[sample]) + 1e-8)
                 ov1, ov2 = dict(ov), dict(ov)
                 ov1[xv] = ov.get(xv, x0) + h
                 ov2[xv] = ov.get(xv, x0) - h
@@ -2355,16 +2598,30 @@ def cmd_margins(ip, cmd, rest, by):
     stat = est.get('stat', 't')
     crit = sps.t.ppf(0.975, df_r) if stat == 't' and df_r else sps.norm.ppf(0.975)
     N = int(sample.sum())
-    ip.txt('\n' + ('Average marginal effects' if xvar else ('Predictive margins' if (over_var or at_list) else 'Predictive margins')))
-    ip.txt(f'{"Number of obs = ":>41}')
+    if atmeans:
+        title = 'Conditional marginal effects' if xvar else 'Adjusted predictions'
+    else:
+        title = 'Average marginal effects' if xvar else 'Predictive margins'
+    nob = f'Number of obs = {comma_int(N)}'
+    ip.txt('\n' + title + ' ' * max(1, 78 - len(title) - len(nob)) + 'Number of obs = ')
     ip.res(f'{comma_int(N)}\n')
     if est.get('vce') in ('robust', 'cluster'):
         ip.txt('Model VCE: Robust\n')
+    elif stat == 'z':
+        ip.txt('Model VCE: OIM\n')
     else:
         ip.txt('Model VCE: OLS\n')
     ip.txt(f'\nExpression: {"Pr(" + est.get("depvar", "") + ")" if link else "Linear prediction"}, predict()\n')
     if xvar:
         ip.txt(f'dy/dx wrt:  {xvar}\n')
+    if atmeans:
+        rows_ = [(v, float(np.mean(d.cols[v][sample].astype(float)))) for v in cont_vars if v not in fac_vars]
+        wn_ = max([len(v) for v, _ in rows_] + [1])
+        wv_ = max([len(g_fmt(m_, 9)) for _, m_ in rows_] + [1])
+        for k, (v, mval) in enumerate(rows_):
+            ip.txt(('At: ' if k == 0 else '    ') + f'{v:<{wn_}} = ')
+            ip.res(f'{g_fmt(mval, 9):>{wv_}}')
+            ip.txt(' (mean)\n')
     if at_list:
         ip.txt('\n')
         for k, (v, val) in enumerate(at_list, 1):

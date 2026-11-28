@@ -86,9 +86,12 @@ async function ensurePackages(code) {
 // fetch the example datasets a piece of code mentions (by file name or name without extension)
 async function prefetchData(code) {
   const low = code.toLowerCase();
+  // a file is wanted when its full name appears, or its stem follows use/sysuse/webuse/bcuse
+  // (anything missed is still fetched on demand by Interp.ensure_example)
   const want = [...self.exampleData].filter((f) => {
-    const stem = f.replace(/\.[^.]+$/, '').toLowerCase();
-    return low.includes(f.toLowerCase()) || new RegExp('(^|[^\\w])' + stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^\\w]|$)').test(low);
+    const stem = f.replace(/\.[^.]+$/, '').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return low.includes(f.toLowerCase()) ||
+      new RegExp('\\b(use|sysuse|webuse|bcuse)\\s+"?([^\\s",]*[/\\\\])?' + stem + '"?(\\s|,|$)', 'm').test(low);
   });
   if (!want.length) return;
   post('status', { text: 'Đang tải dữ liệu mẫu…' });

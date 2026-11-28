@@ -94,8 +94,12 @@ function onMsg(ev) {
       setStatus('Sẵn sàng');
       $('#exSel').length = 1;
       fillExamples(m.examples);
-      append('txt', '  ___  ____  ____  ____  ____ (R)\n /__    /   ____/   /   ____/   Stata Web — mô phỏng Stata trong trình duyệt\n___/   /   /___/   /   /___/    cho giảng dạy suy diễn nhân quả\n\n');
-      append('txt', 'Gõ lệnh vào ô Command, dùng menu phía trên, hoặc mở một do-file mẫu. Gõ  help  để xem danh sách lệnh.\n\n');
+      append('txt', '  ___  ____  ____  ____  ____ (R)\n /__    /   ____/   /   ____/   Stata Web: mô phỏng Stata trong trình duyệt\n___/   /   /___/   /   /___/    cho giảng dạy kinh tế lượng và suy diễn nhân quả\n\n');
+      append('txt', 'Ý tưởng và bản gốc: Bùi Đức Thịnh (github.com/buiducthinh4869/stata-web).\n' +
+        'Dự án dùng để giảng dạy và hỗ trợ người học của TS. Đỗ Ngọc Kiên,\n' +
+        'Trưởng khoa Kinh tế liên ngành, Trường Kinh tế và Quản lý công,\n' +
+        'Trường Đại học Ngoại thương. Không phục vụ mục đích thương mại.\n\n');
+      append('txt', 'Gõ lệnh vào ô Command, dùng menu phía trên hoặc mở một do-file mẫu.\nGõ  help  để xem danh sách lệnh.\n\n');
       break;
     case 'out': append(m.style, m.text); break;
     case 'graph': {
@@ -163,7 +167,8 @@ document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => show
 // example do-files grouped by course; ?ex=<name> opens one directly (the address bar follows the choice,
 // so a teacher can copy the link and send it to the class)
 const EX_GROUPS = [
-  ['QLY802_', 'QLY802 Đánh giá tác động chính sách (TS)'],
+  ['KTL_', 'Kinh tế lượng nền tảng (dữ liệu Wooldridge)'],
+  ['QLY802_','QLY802 Đánh giá tác động chính sách (TS)'],
   ['DAS604_', 'DAS604 Suy diễn nhân quả (ThS)'],
   ['KTEE213_', 'KTEE213 Đánh giá tác động (ĐH): đề bài lab'],
   ['DoTheGioi_', 'Sách "Đo thế giới": kinh tế lượng nhập môn'],

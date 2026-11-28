@@ -4,6 +4,9 @@
 > **Bùi Đức Thịnh** xây dựng: https://github.com/buiducthinh4869/stata-web (khởi tạo 25/11/2026).
 > Kho này là bản phát triển tiếp (fork) với sự đồng ý của tác giả, xem [NOTICE.md](NOTICE.md).
 > Khi dùng hoặc trích dẫn, xin ghi công tác giả bản gốc, xem [CITATION.cff](CITATION.cff).
+>
+> Bản phát triển tiếp này dùng để giảng dạy và hỗ trợ người học của TS. Đỗ Ngọc Kiên, Trưởng khoa Kinh tế liên ngành,
+> Trường Kinh tế và Quản lý công, Trường Đại học Ngoại thương. Không phục vụ mục đích thương mại.
 
 Mô phỏng Stata chạy hoàn toàn trong trình duyệt (Python/Pyodide), phục vụ giảng dạy các phương pháp suy diễn nhân quả: RCT, IV, DID (TWFE, didregress, csdid, sdid), PSM (psmatch2, teffects, kmatch), RDD (rdrobust, rdplot, rddensity), SCM (synth2).
 Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit/oprobit, mlogit và các lệnh dữ liệu decode, split, tsfill, fillin, contract, winsor2.
@@ -35,10 +38,29 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
   - Danh sách do-file mẫu nhóm theo học phần; link `?ex=<tên>` mở thẳng một do-file
     (ví dụ `https://dongkien.github.io/stata-web/?ex=KTEE213_Lab1_RCT`).
   - Dữ liệu mẫu chỉ tải khi do-file cần tới, không tải hết khi mở trang.
+- Đợt nền tảng kinh tế lượng (28/11/2026), mỗi lệnh đối chiếu với Stata MP 19:
+  - Lập trình và mô phỏng: `program define ... end` (rclass, eclass), `args`, `syntax`, `marksample`, `markout`,
+    `gettoken`, `tokenize`, `return`/`ereturn` (scalar, local, matrix, post, display), `simulate`, `bootstrap`
+    (kể cả `cluster()`), `jackknife`, `statsby`, `estat bootstrap`; `mata` nay báo lỗi rõ thay vì bị bỏ qua.
+  - Chẩn đoán hồi quy: `predict` sau `regress` với `stdp`, `stdf`, `leverage`, `cooksd`, `rstandard`, `rstudent`,
+    `dfbeta()`; lệnh `dfbeta`; `avplot`, `avplots`, `lvr2plot`, `rvpplot`; `testnl`, `nlcom`, `lrtest`;
+    `estat hettest` có `varlist`, `rhs`, `iid`, `fstat`.
+  - Mô hình: `qreg`, `bsqreg`, `sqreg`, `iqreg`, `rreg`; `xtreg, mle`; `ivregress liml` và `ivregress gmm`
+    (`wmatrix()`, `igmm`, `estat overid` với J của Hansen).
+  - Thống kê: `sdtest`, `sdtesti`, `robvar`, `spearman`, `ktau`, `anova`, `ttesti`, `prtesti`, `centile`, `proportion`,
+    `inspect`, `drawnorm`, `power onemean/twomeans`.
+  - Dữ liệu: `bcuse` với khoảng 60 bộ dữ liệu Wooldridge có sẵn; `sysuse auto`, `sysuse lifeexp`, `webuse nlswork`.
+  - Sửa lỗi cho kết quả sai mà không báo: `margins, atmeans` bị bỏ qua; `xtreg, mle` chạy thành GLS;
+    `ivregress gmm` và `liml` thực ra chạy 2SLS; `estat hettest, rhs` bị bỏ qua tùy chọn; `program define` chạy luôn
+    thân chương trình; `margins` với biến không khai báo nhân tố; toán tử `D.` ở biến phụ thuộc.
+  - Định dạng: hàm `%w.0g` viết lại theo đúng quy tắc của Stata (khớp 1.152 giá trị thử); bảng ANOVA của `regress`,
+    tiêu đề các lệnh ML theo bố cục Stata 19, `return list` đủ 16 chữ số, nhãn tương tác `c.x#c.x`, cột Beta.
+  - Do-file minh họa `KTL_nentang_wooldridge`; trang `gioi-thieu.html` (lời giới thiệu và hướng dẫn sử dụng).
 - Nguồn dữ liệu mẫu bổ sung: `evaluation.dta` (HISP, Gertler và cộng sự, *Impact Evaluation in Practice*, World Bank);
   `card.csv` (Card 1995) và `kielmc.csv` (Kiel và McClain 1995) qua bộ dữ liệu của Wooldridge;
   `senate.csv` (Cattaneo, Frandsen và Titiunik 2015); `luong.dta`, `luongmei.dta` là dữ liệu tổng hợp của sách;
-  dữ liệu QLY802 là dữ liệu mô phỏng của học phần.
+  dữ liệu QLY802 là dữ liệu mô phỏng của học phần; các bộ dữ liệu Wooldridge lấy qua `bcuse` từ kho dữ liệu của sách
+  *Introductory Econometrics*; `auto`, `lifeexp`, `nlswork` là dữ liệu mẫu của StataCorp. Tất cả chỉ dùng cho học tập.
 - Đối chiếu với Stata MP 19: `bacondecomp`, `did_imputation`, `psacalc`, `rdrobust` (cả fuzzy), `rddensity`, `pstest`
   khớp tới chữ số hiển thị; `ddml` lệch nhẹ do chia fold ngẫu nhiên; `synth`/`synth_runner` lệch khoảng 0,004 do tối ưu V.
 
@@ -47,7 +69,10 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - Dữ liệu không rời khỏi máy người dùng.
 
 ## Giới hạn
-- Hỗ trợ khoảng 210 lệnh có trong bộ do-file mẫu (thư mục `examples/do`), không phải toàn bộ Stata.
+- Hỗ trợ khoảng 260 lệnh (gõ `help` trên trang để xem), không phải toàn bộ Stata; không chạy `mata`, DSGE, `sem`.
+- Chưa có nhóm chuỗi thời gian (`arima`, `newey`, `prais`, `dfuller`, `var`...) và phần lớn lệnh panel mở rộng
+  (`xtabond`, `xtlogit`, `xtgls`...): dự kiến ở các đợt sau.
+- `list` nhiều biến vượt độ rộng màn hình chưa chuyển sang dạng khối như Stata; `codebook` in khác bố cục Stata 19.
 - Bộ sinh số ngẫu nhiên khác Stata: dữ liệu mô phỏng bằng `rnormal`/`runiform` cho kết quả gần nhưng không trùng từng chữ số.
 - `teffects psmatch`: sai số chuẩn theo Abadie–Imbens (2006), chưa hiệu chỉnh cho propensity score ước lượng (AI 2016).
 - `kmatch`: băng thông theo quy tắc pair-matching, sai số chuẩn coi trọng số là cố định.

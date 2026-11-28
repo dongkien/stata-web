@@ -31,39 +31,44 @@ def g_fmt(x, w=9):
         return '.'
     neg = x < 0
     ax = abs(x)
-    room = w - 1  # leave room for sign like Stata
+    room = w - 1  # one character is kept for the sign, as in Stata
+    # exponential form: max(1, w-7) decimals, trailing zeros kept (Stata: %9.0g -> 3.70e-06)
+    expdec = max(1, w - 7)
+
+    def expform():
+        s = f'{ax:.{expdec}e}'
+        mant, ex = s.split('e')
+        exn = int(ex)
+        return f'{mant}e{"+" if exn >= 0 else "-"}{abs(exn):02d}'
     best = None
-    # fixed notation candidates
-    if ax < 10 ** room:
-        intdigits = len(str(int(ax))) if ax >= 1 else 0
-        for dec in range(max(0, room - intdigits - (0 if ax >= 1 else 0)), -1, -1):
-            s = f'{ax:.{dec}f}'
-            if '.' in s:
-                s = s.rstrip('0').rstrip('.')
-            s = _strip0(s)
+    if ax >= 1:
+        # fixed form only while the integer part leaves room for at least one more character
+        intd = len(str(int(ax)))
+        if intd <= w - 2:
+            for dec in range(max(0, room - intd - 1), -1, -1):
+                s = f'{ax:.{dec}f}'
+                if '.' in s:
+                    s = s.rstrip('0').rstrip('.')
+                if len(s) <= room:
+                    if len(s.split('.')[0]) <= w - 2:
+                        best = s
+                    break
+    else:
+        # fixed form for |x| < 1 if it keeps at least as many significant digits as the exponential form
+        for dec in range(room - 1, 0, -1):
+            raw = f'{ax:.{dec}f}'
+            s = _strip0(raw.rstrip('0').rstrip('.') if '.' in raw else raw)
             if len(s) <= room:
-                best = s
-                break
-        if best is not None:
-            # check significant digits retained
-            digits = re.sub(r'[^0-9]', '', best).lstrip('0')
-            if ax < 1 and len(digits) < 3 and ax < 1e-4:
-                best = None
-            elif ax >= 1 and float(best) == 0:
-                best = None
-    if best is None or (ax >= 1e8 and '.' not in (best or '')) and len(str(int(ax))) > room:
-        for dec in range(room, -1, -1):
-            s = f'{ax:.{dec}e}'
-            mant, ex = s.split('e')
-            if '.' in mant:
-                mant = mant.rstrip('0').rstrip('.')
-            exn = int(ex)
-            s = f'{mant}e{"+" if exn >= 0 else "-"}{abs(exn):02d}'
-            if len(s) <= room:
-                best = s
+                if raw.startswith('1'):
+                    best = s if len(s) <= room else None
+                    break
+                lead = -int(math.floor(math.log10(ax))) - 1   # zeros after the point, before rounding
+                sig = dec - lead
+                if sig >= expdec + 1 and s not in ('', '.', '0'):
+                    best = s
                 break
     if best is None:
-        best = f'{ax:.2e}'
+        best = expform()
     return ('-' + best) if neg else best
 
 

@@ -185,6 +185,9 @@ class Data:
         if self.ts and (self.ts.get('panel') in names or self.ts.get('time') in names):
             self.ts = None
         self.sortedby = [s for s in self.sortedby if s not in names]
+        if not self.vars:
+            # Stata: dropping every variable also drops the observations
+            self.n = 0
 
     def keep_obs(self, mask):
         mask = np.asarray(mask, dtype=bool)

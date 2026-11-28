@@ -997,9 +997,15 @@ def cmd_histogram(ip, cmd, rest, by):
         gx, gy = kdensity(x)
         ax.plot(gx, gy * scale, color='#22272b', lw=1.6, ls='--')
     fig.set_default_titles(xtitle=d.varlab.get(v, v), ytitle=ylab)
+    from .fmt import display_num
+    wbin = float(np.mean(np.diff(edges)))
+    if o.has('discrete', 4):
+        ip.txt(f'(start={display_num(edges[0] + wbin / 2)}, width={display_num(wbin)})\n')
+    else:
+        ip.txt(f'(bin={len(edges) - 1}, start={display_num(edges[0])}, width={display_num(wbin)})\n')
     apply_global_options(fig, o)
     finish_graph(ip, fig, o)
-    ip.set_r(scalars={'N': len(x), 'bin': len(edges) - 1, 'start': edges[0], 'width': float(np.mean(np.diff(edges)))})
+    ip.set_r(scalars={'N': len(x), 'bin': len(edges) - 1, 'start': edges[0], 'width': wbin})
 
 
 def _standalone_kdensity(ip, rest):

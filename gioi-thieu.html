@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stata Web: giới thiệu và hướng dẫn</title>
+<style>
+:root { --bg: #eef1f4; --panel: #ffffff; --line: #d5dbe1; --ink: #1d2329; --muted: #5f6a74; --accent: #1a476f; --code: #f3f5f7; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15191d; --panel: #1d2328; --line: #323b43; --ink: #e3e7ea; --muted: #9aa5ae; --accent: #8cb8e6; --code: #262d33; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; }
+.wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+header.top { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+.logo { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 7px; background: var(--accent); color: #fff; font-weight: 700; }
+.top a.back { margin-left: auto; }
+a { color: var(--accent); }
+h1 { font-size: 1.7rem; margin: 0; }
+h2 { font-size: 1.3rem; margin: 2.2em 0 .5em; padding-bottom: .25em; border-bottom: 2px solid var(--line); }
+h3 { font-size: 1.05rem; margin: 1.6em 0 .3em; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; margin: 14px 0; }
+.lead { font-size: 1.05rem; }
+.muted { color: var(--muted); }
+code, pre { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: .92em; background: var(--code); border-radius: 4px; }
+code { padding: 1px 5px; }
+pre { padding: 10px 12px; overflow-x: auto; line-height: 1.45; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+.toc ol { margin: .3em 0; padding-left: 1.3em; }
+.note { border-left: 4px solid var(--accent); padding: 6px 14px; background: var(--panel); border-radius: 0 8px 8px 0; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: .88em; background: var(--panel); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+  <span class="logo">S</span>
+  <h1>Stata Web</h1>
+  <a class="back" href="./">Mở Stata Web</a>
+</header>
+<p class="muted">Mô phỏng Stata trong trình duyệt, dùng cho giảng dạy kinh tế lượng và suy diễn nhân quả.</p>
+
+<nav class="card toc">
+  <b>Nội dung</b>
+  <ol>
+    <li><a href="#gioi-thieu">Lời giới thiệu</a></li>
+    <li><a href="#huong-dan">Hướng dẫn sử dụng</a>
+      <ol>
+        <li><a href="#mo-trang">Mở trang lần đầu</a></li>
+        <li><a href="#giao-dien">Các vùng trên màn hình</a></li>
+        <li><a href="#chay-lenh">Chạy lệnh và do-file</a></li>
+        <li><a href="#du-lieu">Dữ liệu: có sẵn và của riêng bạn</a></li>
+        <li><a href="#ket-qua">Lưu và tải kết quả</a></li>
+        <li><a href="#do-file-mau">Do-file mẫu và link gửi lớp</a></li>
+        <li><a href="#lenh">Các lệnh được hỗ trợ</a></li>
+        <li><a href="#toc-do">Tốc độ và quy mô dữ liệu</a></li>
+        <li><a href="#khac-stata">Những điểm khác Stata</a></li>
+        <li><a href="#hoi-dap">Hỏi đáp thường gặp</a></li>
+      </ol>
+    </li>
+    <li><a href="#ghi-cong">Ghi công và trích dẫn</a></li>
+  </ol>
+</nav>
+
+<h2 id="gioi-thieu">1. Lời giới thiệu</h2>
+<p class="lead">Học kinh tế lượng thì phải tự tay chạy mô hình. Nhưng không phải người học nào cũng có sẵn một bản Stata, nhất là khi ngồi trên lớp, khi ôn bài ở nhà hay khi chỉ có một chiếc máy tính mượn tạm. Stata Web ra đời để gỡ đúng vướng mắc đó.</p>
+<p>Stata Web là một trang web mô phỏng Stata. Người học viết do-file theo đúng cú pháp Stata, bấm chạy và nhận kết quả in theo bố cục quen thuộc của Stata: bảng hồi quy, kiểm định, đồ thị, bảng kết quả xuất ra tệp. Toàn bộ việc tính toán diễn ra ngay trong trình duyệt của người dùng. Không cần cài đặt, không cần giấy phép và dữ liệu không rời khỏi máy.</p>
+<p>Ý tưởng và bản gốc của Stata Web do <b>Bùi Đức Thịnh</b> xây dựng vào tháng 11/2026 (<a href="https://github.com/buiducthinh4869/stata-web" target="_blank" rel="noopener">github.com/buiducthinh4869/stata-web</a>). Bản bạn đang dùng được phát triển tiếp từ bản gốc với sự đồng ý của tác giả.</p>
+<p>Đây là dự án dùng để giảng dạy và hỗ trợ người học của <b>TS. Đỗ Ngọc Kiên</b>, Trưởng khoa Kinh tế liên ngành, Trường Kinh tế và Quản lý công, Trường Đại học Ngoại thương. Dự án <b>không phục vụ mục đích thương mại</b>.</p>
+<div class="card">
+  <b>Trang này dùng cho việc gì</b>
+  <ul>
+    <li><b>Kinh tế lượng nền tảng:</b> hồi quy, chẩn đoán phần dư, kiểm định phương sai sai số thay đổi và dạng hàm, kiểm định phi tuyến, so sánh mô hình, hồi quy phân vị, logit/probit và hiệu ứng biên, dữ liệu bảng, biến công cụ, mô phỏng Monte Carlo và bootstrap. Khoảng 60 bộ dữ liệu của giáo trình Wooldridge có sẵn trên trang.</li>
+    <li><b>Đánh giá tác động và suy diễn nhân quả:</b> RCT, IV, DID (kể cả DID nhiều mốc với csdid, did_imputation, bacondecomp), PSM, RDD, kiểm soát tổng hợp (SCM), phân tích độ vững.</li>
+    <li><b>Học liệu các học phần:</b> do-file của QLY802 (tiến sĩ), DAS604 (thạc sĩ), đề bài lab KTEE213 (đại học) và sách "Đo thế giới".</li>
+  </ul>
+</div>
+<p><b>Kết quả có đáng tin không?</b> Mỗi lệnh được đối chiếu với Stata MP 19 trên cùng một bộ dữ liệu trước khi đưa lên trang. Với các lệnh ước lượng, hệ số, sai số chuẩn và các thống kê kiểm định khớp Stata tới chữ số hiển thị. Chỗ khác nhau có chủ đích duy nhất là chuỗi số ngẫu nhiên: <code>rnormal()</code>, <code>runiform()</code>, mô phỏng và bootstrap cho kết quả gần nhưng không trùng từng chữ số với Stata.</p>
+<p class="note">Stata Web là công cụ để học và thực hành. Với luận văn, luận án hay bài báo cần công bố, hãy chạy lại do-file trên Stata để có kết quả chính thức.</p>
+
+<h2 id="huong-dan">2. Hướng dẫn sử dụng</h2>
+
+<h3 id="mo-trang">2.1. Mở trang lần đầu</h3>
+<ol>
+  <li>Mở <a href="./">dongkien.github.io/stata-web</a> bằng Chrome, Edge, Firefox hoặc Safari bản mới, trên máy tính (điện thoại vẫn chạy được nhưng màn hình chật).</li>
+  <li>Lần đầu, trang tải bộ Python cùng các thư viện tính toán, mất khoảng 20 đến 40 giây tùy tốc độ mạng. Dòng trạng thái góc dưới báo tiến độ. Khi thấy chữ <b>Sẵn sàng</b> là dùng được. Những lần sau trình duyệt dùng lại bản đã tải nên nhanh hơn nhiều.</li>
+  <li>Gõ <code>help</code> vào ô Command để xem danh sách lệnh theo nhóm.</li>
+</ol>
+
+<h3 id="giao-dien">2.2. Các vùng trên màn hình</h3>
+<table>
+  <tr><th>Vùng</th><th>Công dụng</th></tr>
+  <tr><td>Thanh menu và thanh công cụ</td><td>Menu File, Data, Statistics, Graphics như Stata; các nút mở thư mục làm việc, tải tệp lên, tải tất cả kết quả, chọn do-file mẫu, dừng lệnh và mở hướng dẫn.</td></tr>
+  <tr><td>Results</td><td>Kết quả in ra, giống cửa sổ Results của Stata.</td></tr>
+  <tr><td>Do-file Editor</td><td>Soạn và chạy do-file, có tô màu cú pháp, nhiều thẻ, có thể tách thành cửa sổ riêng.</td></tr>
+  <tr><td>Data Browser</td><td>Xem dữ liệu đang mở; bật "Chế độ sửa" để sửa ô, trang tự sinh lệnh <code>replace ... in #</code> như Stata.</td></tr>
+  <tr><td>Graph</td><td>Đồ thị đã vẽ, mỗi đồ thị một thẻ; lưu ảnh PNG bằng nút ⬇.</td></tr>
+  <tr><td>Ô Command</td><td>Gõ một lệnh rồi Enter; phím <kbd>↑</kbd>/<kbd>↓</kbd> gọi lại các lệnh trước.</td></tr>
+  <tr><td>Review, Files, Variables</td><td>Lịch sử lệnh (bấm một lần để đưa lệnh vào ô Command, bấm đúp để chạy lại), các tệp trong thư mục làm việc, danh sách biến và thuộc tính của biến.</td></tr>
+</table>
+
+<h3 id="chay-lenh">2.3. Chạy lệnh và do-file</h3>
+<ul>
+  <li>Một lệnh: gõ vào ô Command, ví dụ <code>sysuse auto, clear</code> rồi <code>regress price mpg weight</code>.</li>
+  <li>Cả do-file: viết trong Do-file Editor rồi bấm <b>▶ Chạy tất cả</b> (<kbd>Ctrl</kbd>+<kbd>D</kbd>). Muốn chạy một đoạn, bôi đen đoạn đó rồi bấm <b>▶ Chạy phần chọn</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>).</li>
+  <li>Mở do-file có sẵn trên máy bằng nút <b>Mở .do</b>; lưu lại bằng <kbd>Ctrl</kbd>+<kbd>S</kbd>.</li>
+  <li>Lệnh chạy quá lâu: bấm <b>■ Dừng</b>. Engine khởi động lại, dữ liệu đang mở sẽ mất, các tệp trong thư mục làm việc vẫn còn.</li>
+  <li>Khi gặp lỗi, trang in thông báo và mã lỗi <code>r(...)</code> như Stata, nhiều chỗ kèm gợi ý tiếng Việt về cách xử lý.</li>
+</ul>
+<pre>* Ví dụ: hồi quy tiền lương với dữ liệu Wooldridge
+bcuse wage1, clear nodesc
+regress lwage educ exper tenure
+estat hettest
+predict cd, cooksd
+qreg lwage educ exper tenure, quantile(.9)</pre>
+
+<h3 id="du-lieu">2.4. Dữ liệu: có sẵn và của riêng bạn</h3>
+<p><b>Dữ liệu có sẵn</b>, chỉ tải khi do-file cần tới:</p>
+<ul>
+  <li><code>bcuse tên</code>: khoảng 60 bộ dữ liệu của giáo trình Wooldridge, ví dụ <code>wage1</code>, <code>wage2</code>, <code>mroz</code>, <code>hprice1</code>, <code>crime4</code>, <code>wagepan</code>, <code>jtrain</code>, <code>phillips</code>, <code>intdef</code>, <code>card</code>, <code>kielmc</code>.</li>
+  <li><code>sysuse auto</code>, <code>sysuse lifeexp</code>, <code>webuse nlswork</code>: dữ liệu mẫu quen thuộc của Stata.</li>
+  <li>Dữ liệu của các học phần và sách, gọi bằng <code>use</code> như trong do-file mẫu.</li>
+</ul>
+<p><b>Dữ liệu của bạn</b> (.dta, .csv, .xlsx):</p>
+<ul>
+  <li>Trên Chrome hoặc Edge: bấm <b>📁 Mở thư mục làm việc</b> và chọn thư mục trên máy. Từ đó <code>use</code>, <code>save</code>, <code>import</code>, <code>graph export</code>, <code>esttab using</code>, <code>log using</code> đọc và ghi thẳng vào thư mục ấy, giống như dùng <code>cd</code> trong Stata.</li>
+  <li>Trên các trình duyệt khác: kéo thả tệp vào trang hoặc bấm <b>⬆ Tải file lên</b>.</li>
+  <li>Đường dẫn kiểu Windows trong do-file (ví dụ <code>D:\baitap\data.dta</code>) tự quy về tệp cùng tên trong thư mục làm việc, nên do-file viết cho Stata trên máy thường chạy được mà không phải sửa.</li>
+  <li>Dữ liệu chỉ được xử lý trong trình duyệt của bạn, không gửi lên máy chủ nào.</li>
+</ul>
+
+<h3 id="ket-qua">2.5. Lưu và tải kết quả</h3>
+<ul>
+  <li>Nếu đã mở thư mục làm việc, mọi tệp do lệnh tạo ra (dữ liệu, đồ thị, bảng, log) nằm ngay trong thư mục đó trên máy.</li>
+  <li>Nếu chưa mở, tệp nằm trong bộ nhớ tạm của trang: tải từng tệp bằng nút ⬇ ở khung Files hoặc tải hết bằng <b>⬇ Tải tất cả (.zip)</b>. Đóng thẻ trình duyệt là bộ nhớ tạm mất, nên nhớ tải về trước.</li>
+  <li>Bảng kết quả: <code>esttab</code>, <code>estout</code>, <code>outreg2</code> xuất .rtf, .csv, .tex như Stata.</li>
+</ul>
+
+<h3 id="do-file-mau">2.6. Do-file mẫu và link gửi lớp</h3>
+<p>Ô <b>Do-file mẫu</b> trên thanh công cụ xếp các do-file theo nhóm:</p>
+<table>
+  <tr><th>Nhóm</th><th>Nội dung</th></tr>
+  <tr><td>KTL</td><td>Kinh tế lượng nền tảng với dữ liệu Wooldridge.</td></tr>
+  <tr><td>QLY802</td><td>Đánh giá tác động chính sách (tiến sĩ): mô phỏng, DID và event study, RDD, PSM và SCM, độ vững.</td></tr>
+  <tr><td>DAS604</td><td>Suy diễn nhân quả (thạc sĩ): mô phỏng, DID, IV, RDD, độ nhạy.</td></tr>
+  <tr><td>KTEE213</td><td>Đánh giá tác động (đại học): đề bài lab 0 đến 5, chỉ có câu hỏi và mã khởi đầu, không kèm đáp án.</td></tr>
+  <tr><td>Đo thế giới</td><td>Mã của 10 chương sách kinh tế lượng nhập môn.</td></tr>
+  <tr><td>Bộ mẫu gốc</td><td>Các do-file mẫu của bản gốc (Bùi Đức Thịnh).</td></tr>
+</table>
+<p>Khi chọn một do-file, thanh địa chỉ đổi thành link riêng của do-file đó, dạng <code>.../stata-web/?ex=KTL_nentang_wooldridge</code>. Giảng viên chép link này gửi cho lớp; người học bấm vào là mở thẳng do-file trong Editor, chỉ việc bấm chạy.</p>
+
+<h3 id="lenh">2.7. Các lệnh được hỗ trợ</h3>
+<p>Gõ <code>help</code> để xem danh sách đầy đủ theo nhóm; gõ <code>help tên_lệnh</code> để kiểm tra một lệnh. Tóm tắt:</p>
+<table>
+  <tr><th>Nhóm</th><th>Lệnh tiêu biểu</th></tr>
+  <tr><td>Dữ liệu và biến</td><td>use, save, import/export excel và delimited, merge, append, reshape, collapse, generate, replace, egen, recode, label, encode/decode</td></tr>
+  <tr><td>Thống kê mô tả và kiểm định</td><td>summarize, tabulate, table, tabstat, correlate, ttest, ttesti, sdtest, robvar, prtest, ranksum, spearman, ktau, anova, oneway, centile, proportion, power</td></tr>
+  <tr><td>Hồi quy và chẩn đoán</td><td>regress (trọng số, robust, cluster, bootstrap, beta), predict (stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta), estat hettest/imtest/ovtest/vif/ic, test, testnl, lincom, nlcom, lrtest, margins, avplot, lvr2plot, rvfplot</td></tr>
+  <tr><td>Mô hình khác</td><td>qreg, sqreg, rreg, logit, probit, poisson, nbreg, tobit, ologit, oprobit, mlogit, xtreg fe/re/be/mle, reghdfe, ivregress 2sls/liml/gmm</td></tr>
+  <tr><td>Suy diễn nhân quả</td><td>didregress, csdid, sdid, bacondecomp, did_imputation, psmatch2, teffects, kmatch, rdrobust, rddensity, synth, synth_runner, ritest, psacalc, sensemakr, ddml</td></tr>
+  <tr><td>Lập trình và mô phỏng</td><td>program define (rclass, eclass), args, syntax, foreach, forvalues, while, simulate, bootstrap, jackknife, statsby, matrix, local, global</td></tr>
+  <tr><td>Đồ thị và bảng</td><td>histogram, kdensity, twoway, graph bar/box/matrix, coefplot, marginsplot, esttab, outreg2</td></tr>
+</table>
+
+<h3 id="toc-do">2.8. Tốc độ và quy mô dữ liệu</h3>
+<p>Trang chạy bằng Python trong trình duyệt, chậm hơn Stata trên máy khoảng 2 đến 3 lần, nhưng đủ cho bài tập và phần lớn dữ liệu khảo sát:</p>
+<ul>
+  <li>Hồi quy với 1 triệu quan sát: dưới 1 giây; logit 1 triệu quan sát: khoảng 2 giây; reghdfe hai chiều cố định 1 triệu quan sát: khoảng 9 giây.</li>
+  <li>Khoảng 5 triệu quan sát vẫn chạy được. Từ khoảng 15 triệu quan sát trở lên, trình duyệt hết bộ nhớ: trang báo lỗi chứ không treo.</li>
+  <li>Bootstrap, jackknife, simulate lặp lại cả lệnh nhiều lần, nên chọn số lần lặp vừa phải (vài trăm) khi thực hành.</li>
+</ul>
+
+<h3 id="khac-stata">2.9. Những điểm khác Stata</h3>
+<ul>
+  <li><b>Số ngẫu nhiên:</b> cùng <code>set seed</code> nhưng chuỗi số khác Stata, nên dữ liệu mô phỏng, bootstrap và chia mẫu ngẫu nhiên cho kết quả gần nhưng không giống hệt.</li>
+  <li><b>Mata và lệnh ngoài danh sách:</b> trang không chạy mã mata, DSGE, sem. Khi gặp, trang báo lỗi rõ ràng để bạn chuyển phần đó sang Stata.</li>
+  <li><b>Hỗ trợ một phần:</b> lệnh chưa có trong trang sẽ báo "unrecognized"; một số tùy chọn ít dùng của các lệnh đã có có thể chưa được xử lý. Khi kết quả trông khác thường, hãy chạy đối chiếu trên Stata.</li>
+  <li><b>Định nghĩa lại chương trình:</b> giống Stata, chạy lại một do-file có <code>program define</code> sẽ báo lỗi "already defined"; hãy thêm <code>capture program drop tên</code> ngay trước định nghĩa.</li>
+</ul>
+
+<h3 id="hoi-dap">2.10. Hỏi đáp thường gặp</h3>
+<p><b>Trang đứng ở "Đang tải Python".</b> Thường do mạng chậm hoặc bị chặn tới cdn.jsdelivr.net. Tải lại trang; nếu vẫn vậy, thử mạng khác.</p>
+<p><b>Báo "file ... not found" khi <code>use</code>.</b> Tệp chưa có trong thư mục làm việc. Mở đúng thư mục hoặc kéo thả tệp vào trang rồi chạy lại.</p>
+<p><b>Kết quả khác bài mẫu của giảng viên vài chữ số cuối.</b> Kiểm tra xem do-file có dùng số ngẫu nhiên không. Nếu không có, hãy báo cho giảng viên kèm do-file để kiểm tra.</p>
+<p><b>Có lưu được công việc giữa các buổi không?</b> Có, nếu dùng thư mục làm việc trên máy. Nếu không, hãy tải do-file và kết quả về trước khi đóng trang.</p>
+
+<h2 id="ghi-cong">3. Ghi công và trích dẫn</h2>
+<p>Khi dùng Stata Web trong giảng dạy, tài liệu hay bài viết, xin ghi công tác giả bản gốc:</p>
+<pre>Bùi Đức Thịnh (2026). Stata Web: mô phỏng Stata trong trình duyệt
+cho giảng dạy suy diễn nhân quả. https://github.com/buiducthinh4869/stata-web</pre>
+<p>Bản phát triển tiếp: <a href="https://github.com/dongkien/stata-web" target="_blank" rel="noopener">github.com/dongkien/stata-web</a>. Các phần tính toán của gói rdrobust và rddensity theo giấy phép GPL-3.0 (Calonico, Cattaneo, Farrell, Titiunik; Cattaneo, Jansson, Ma). Dữ liệu Wooldridge lấy từ kho dữ liệu của sách <i>Introductory Econometrics</i>; dữ liệu auto, lifeexp, nlswork là dữ liệu mẫu của StataCorp; tất cả chỉ dùng cho học tập.</p>
+<p class="muted">Dự án dùng để giảng dạy và hỗ trợ người học của TS. Đỗ Ngọc Kiên, Trưởng khoa Kinh tế liên ngành, Trường Kinh tế và Quản lý công, Trường Đại học Ngoại thương. Không phục vụ mục đích thương mại.</p>
+</div>
+</body>
+</html>

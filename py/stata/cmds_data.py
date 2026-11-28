@@ -688,12 +688,18 @@ def cmd_use(ip, cmd, rest, by):
         d.keep_obs(m)
         ip.data = old
     ip.data = d
+    if d.label:
+        ip.txt(f'({d.label})\n')
 
 
 def _load_dataset(ip, fn):
     fn = fn.strip()
     if fn.startswith('http'):
         base = os.path.basename(fn)
+        if not os.path.splitext(base)[1]:
+            base += '.dta'
+            fn += '.dta'
+        ip.ensure_example(base)
         local = ip.path(base, must_exist=False)
         for cand in (local, os.path.join(ip.workdir, 'data', base), os.path.join(ip.workdir, base),
                      os.path.join('/examples/data', base)):
@@ -729,6 +735,8 @@ def cmd_webuse(ip, cmd, rest, by):
             d = read_dta(cand)
             d.filename = nm
             ip.data = d
+            if d.label:
+                ip.txt(f'({d.label})\n')
             return
     try:
         from .web import fetch_bytes
@@ -1326,7 +1334,7 @@ def cmd_list(ip, cmd, rest, by):
     if not idx.size:
         return
     total = sum(c[2] + 3 for c in cols) - 1
-    width = len(str(idx[-1] + 1)) + 2
+    width = max(len(str(idx[-1] + 1)), 3) + 1
     pad = ' ' * (width + 1)
     ip.txt('\n' + pad + '+' + '-' * total + '+\n')
     ip.txt(pad + '|' + ''.join((' ' + (c[0][:c[2]].ljust(c[2]) if c[3] else c[0][:c[2]].rjust(c[2])) + ' ' + ('' if k == len(cols) - 1 else ' ')) for k, c in enumerate(cols)).rstrip().ljust(total) + '|\n')
@@ -1768,3 +1776,28 @@ def do_input(ip, spec, rows):
         else:
             nd.add_var(nm, store_cast(np.array(v, dtype=float), t), t)
     ip.data = nd
+
+
+BC_WOOLDRIDGE = 'http://fmwww.bc.edu/ec-p/data/wooldridge/'
+
+
+@command('bcuse')
+def cmd_bcuse(ip, cmd, rest, by):
+    """bcuse name [, clear nodesc]: Wooldridge datasets (bundled with Stata Web, no download)."""
+    p = parse_command(rest)
+    nm = unquote(p.body.strip())
+    base = nm[:-4] if nm.lower().endswith('.dta') else nm
+    fn = base + '.dta'
+    ip.ensure_example(fn)
+    for cand in (os.path.join(ip.workdir, fn), os.path.join(ip.workdir, 'data', fn), os.path.join('/examples/data', fn)):
+        if os.path.exists(cand):
+            d = read_dta(cand)
+            d.filename = BC_WOOLDRIDGE + fn
+            ip.data = d
+            if not p.opts.has('nodesc', 5):
+                from .interp import COMMANDS
+                COMMANDS['describe'](ip, 'describe', '', None)
+            return
+    raise StataError(f'file {BC_WOOLDRIDGE}{fn} not found\n'
+                     f'(Stata Web có sẵn khoảng 60 bộ dữ liệu Wooldridge thường dùng; bộ {base} chưa có. '
+                     f'Hãy tải {BC_WOOLDRIDGE}{fn} về máy rồi kéo thả vào trang và dùng use {fn}.)', 601)

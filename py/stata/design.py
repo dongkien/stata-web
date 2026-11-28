@@ -250,7 +250,7 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
         dv = _split_name(depvar)
         if len(dv) > 1:
             ip.txt(f'{dv[0]:>12} |\n')
-        tail = '     [95% conf. interval]' if beta is None else '                  Beta'
+        tail = '     [95% conf. interval]' if beta is None else ' ' * 21 + 'Beta'
         if level != 95 and beta is None:
             tail = f'     [{level}% conf. interval]'
         lab = colhead or hdr2
@@ -263,13 +263,21 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
     idx = list(range(len(names)))
     # _cons last
     order = [i for i in idx if names[i] != '_cons'] + [i for i in idx if names[i] == '_cons']
+    inter_open = False
     for i in order:
+        prev_inter = inter_open
         ci = info[i] if info else None
         if ci is not None and ci.base and not show_base:
             continue
         if ci is not None and ci.kind == 'aux':
             continue
         nm = names[i]
+        split_inter = ci is not None and ci.kind == 'cinter' and len(_split_name(nm)) > 1
+        if inter_open and not split_inter and not (ci is not None and ci.kind == 'factor' and not ci.compact
+                                                   and ci.group != lastgroup):
+            # Stata closes a two-line interaction label with an empty row
+            ip.txt(f'{"":>12} |\n')
+        inter_open = False
         if ci is not None and ci.kind == 'factor' and not ci.compact:
             if ci.group != lastgroup:
                 ip.txt(f'{"":>12} |\n')
@@ -290,8 +298,13 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
                 lastgroup = None
             elif ci is not None and ci.kind == 'cinter':
                 parts = _split_name(nm)
-                for pp in parts[:-1]:
-                    ip.txt(f'{pp:>12} |\n')
+                if len(parts) > 1:
+                    # c.exper#c.exper: empty row, "c.exper#" flush against the bar, then the row
+                    if not prev_inter:
+                        ip.txt(f'{"":>12} |\n')
+                    for pp in parts[:-1]:
+                        ip.txt(f'{pp:>13}|\n')
+                    inter_open = True
                 rowname = parts[-1]
                 lastgroup = None
             else:
@@ -328,14 +341,17 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
             tail = f'{g_fmt(lo, 9):>13}{g_fmt(hi, 9):>12}'
         else:
             bv = beta[i] if nm != '_cons' else np.nan
-            tail = f'{g_fmt(bv, 9) if not np.isnan(bv) else ".":>25}' if nm != '_cons' else ''
+            tail = f'{g_fmt(bv, 9) if not np.isnan(bv) else ".":>25}'
         ip.res(f'{g_fmt(bshow, 9):>11}{g_fmt(seshow, 9):>11}{tstr}{pstr}{tail}\n')
     for grp in (aux or []):
         ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
         for lab_, bb, ss, showz, lo, hi in grp:
             if lo is None:
                 lo, hi = bb - crit * ss, bb + crit * ss
-            ip.txt(f'{abbrev(lab_, 12):>12} |')
+            if lab_.startswith('var('):
+                ip.txt(f'{lab_:>13}|')
+            else:
+                ip.txt(f'{abbrev(lab_, 12):>12} |')
             zp = ''
             if showz:
                 z = bb / ss if ss > 0 else np.nan
@@ -376,5 +392,21 @@ def right_lines(ip, left_lines, right):
             k, v = right[i]
             ip.txt(f'{lft:<48}{k:<17} = ')
             ip.res(f'{v:>10}\n')
+        else:
+            ip.txt(f'{lft}\n')
+
+
+def right_lines_compact(ip, left_lines, right):
+    """Stata 19 header of ML estimators: labels padded to 13, values to a common width, flush at col 78."""
+    vals = [r[1] for r in right if r is not None]
+    W = max([len(v) for v in vals] + [1])
+    n = max(len(left_lines), len(right))
+    for i in range(n):
+        lft = left_lines[i] if i < len(left_lines) else ''
+        if i < len(right) and right[i] is not None:
+            k, v = right[i]
+            line = f'{k:<13} = {v:>{W}}'
+            ip.txt(lft + ' ' * max(1, 78 - len(lft) - len(line)) + line[:16])
+            ip.res(line[16:] + '\n')
         else:
             ip.txt(f'{lft}\n')

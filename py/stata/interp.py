@@ -184,6 +184,12 @@ def preprocess(src):
     return lines
 
 
+_PROG_RE = re.compile(r'^(?:(?:capture|captur|captu|capt|cap|quietly|qui)\s+)?program\s+(?:(?:define|defin|defi|def)\s+)?'
+                      r'(?!(?:drop|dir|di|list|li|l)\b)([A-Za-z_]\w*)\s*(?:,\s*(.*))?$')
+_PREFIX_RE = re.compile(r'^(simulate|simulat|simula|simul|bootstrap|bootstr|bootst|bstrap|bs|jackknife|jackknif|jknife|'
+                        r'jack|statsby|statsb)\b')
+
+
 # ---------------------------------------------------------------- interpreter
 class Interp:
     def __init__(self, workdir='/work', echo=True):
@@ -219,6 +225,9 @@ class Interp:
         self.label_store = {}
         self.scheme = 's2color'
         self.loop_depth = 0
+        self.programs = {}           # user programs: name -> {'lines', 'rclass', ...}
+        self.ret_stack = []          # pending r() of running rclass programs
+        self.prog_depth = 0
         os.makedirs(workdir, exist_ok=True)
         try:
             os.chdir(workdir)
@@ -470,6 +479,8 @@ class Interp:
         est = est or self.est
         names = est['names']
         name = name.strip()
+        if name in names:
+            return name
         if ':' in name:
             name = name.split(':', 1)[1]
         if name in names:
@@ -730,6 +741,35 @@ class Interp:
                     self.echo_block(lines, i, j)
                 i = self.exec_compound(lines, i, j, top)
                 continue
+            pm = _PROG_RE.match(t)
+            if pm:
+                # program define NAME ... end: store the body, run it when NAME is called
+                j = i + 1
+                while j < i1 and lines[j].text.strip() != 'end':
+                    j += 1
+                if j >= i1:
+                    raise StataError('program definition must end with "end"', 198)
+                if top and self.echo and not self.quiet:
+                    self.echo_line(ln)
+                    k = 1
+                    for x in range(i + 1, j + 1):
+                        for r in lines[x].raw.split('\n'):
+                            self.out.write(f'{k:>3}. {r.rstrip()}\n', 'cmd')
+                            k += 1
+                from .cmds_prog import define_program
+                name = pm.group(1)
+                if name in self.programs:
+                    raise StataError(f'{name} already defined', 110)
+                define_program(self, name, pm.group(2), lines[i + 1:j])
+                if top and self.echo and not self.quiet:
+                    self.out.write('\n', 'txt')
+                i = j + 1
+                continue
+            if re.match(r'^mata\s*:?\s*$', t):
+                from .cmds_prog import MATA_MSG
+                if top:
+                    self.echo_line(ln)
+                raise StataError(MATA_MSG, 3000)
             if re.match(r'^(input|inpu|inp)\s', t) and not re.search(r'\bend\s*$', t):
                 j = i + 1
                 while j < i1 and lines[j].text.strip() != 'end':
@@ -979,6 +1019,9 @@ class Interp:
                     self.rc = 0
                 except StataError as e:
                     self.rc = e.rc
+                    if re.match(r'^(noisily|noisil|noisi|nois|noi)\b', rest) and e.msg:
+                        # capture noisily: the error message is shown, the do-file goes on
+                        self.err(e.msg + '\n')
                 except (ContinueLoop, BreakLoop, ExitDo):
                     raise
                 except Exception:  # noqa: BLE001
@@ -989,6 +1032,8 @@ class Interp:
         m = re.match(r'^(bysort|bys|by)\s+([^:]*):\s*(.*)$', s, re.S)
         if m:
             kind, spec, rest = m.group(1), m.group(2), m.group(3)
+            if ',' in spec and re.search(r',\s*sort', spec):
+                kind = 'bysort'      # by g, sort: works like bysort
             spec = spec.split(',')[0]
             pm = re.match(r'^([^()]*)(?:\(([^)]*)\))?\s*$', spec.strip())
             byvars = self.data.expand_varlist(pm.group(1).split())
@@ -1017,6 +1062,11 @@ class Interp:
         if s.startswith('ritest ') and find_top(s, ':') > 0:
             k = find_top(s, ':')
             return COMMANDS['ritest'](self, 'ritest', s[7:k], None, inner=s[k + 1:].strip())
+        m = _PREFIX_RE.match(s)
+        if m and find_top(s, ':') > 0:
+            k = find_top(s, ':')
+            full = ALIASES.get(m.group(1), m.group(1))
+            return COMMANDS[full](self, full, s[len(m.group(1)):k], by, inner=s[k + 1:].strip())
         if s.startswith('if ') or s.startswith('if('):
             node, rest = E.parse_prefix(s[2:].strip())
             c = E.evaluate(node, E.Ctx(self))
@@ -1045,6 +1095,9 @@ class Interp:
         if rest and rest[0] not in ' \t,(":=' and cmd not in ('di', 'display'):
             # e.g. "gen x" glued forms are fine; for weird tokens keep going
             pass
+        if cmd in self.programs:
+            from .cmds_prog import call_program
+            return call_program(self, cmd, rest, by)
         full = ALIASES.get(cmd, cmd)
         fn = COMMANDS.get(full)
         if fn is None:
@@ -1169,4 +1222,4 @@ def canon_coef(name):
 
 
 def load_commands():
-    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table  # noqa: F401
+    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag  # noqa: F401
