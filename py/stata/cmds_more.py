@@ -615,3 +615,108 @@ def cmd_timer(ip, cmd, rest, by):
         ip.set_r(scalars=sc)
         return
     raise StataError('invalid timer subcommand', 198)
+
+
+# ====================================================================== getmata
+def _getmata_type(vals, double):
+    """Storage type getmata gives a new numeric variable: the smallest integer type holding the
+    values, else float (double with option double)."""
+    ok = vals[~np.isnan(vals)]
+    if ok.size and np.all(ok == np.trunc(ok)):
+        mx, mn = ok.max(), ok.min()
+        if mn >= -127 and mx <= 100:
+            return 'byte'
+        if mn >= -32767 and mx <= 32740:
+            return 'int'
+        if mn >= -2147483647 and mx <= 2147483620:
+            return 'long'
+    if not ok.size:
+        return 'byte'
+    return 'double' if double else 'float'
+
+
+@command('getmata')
+def cmd_getmata(ip, cmd, rest, by):
+    """getmata vecname ... | (varnames) = matname [, replace update force double]:
+    Mata vectors/matrices into variables (Stata 19 getmata)."""
+    from .mata import state, _mat
+    p = parse_command(rest)
+    o = p.opts
+    if o.has('id'):
+        raise StataError('Stata Web: getmata option id() is not supported', 198)
+    body = p.body.strip()
+    st = state(ip)
+    items = []        # (list of varnames, 2-D array)
+    i = 0
+    while i < len(body):
+        if body[i].isspace():
+            i += 1
+            continue
+        if body[i] == '(':
+            j = body.index(')', i)
+            names = body[i + 1:j].split()
+            m = re.match(r'\s*=\s*([A-Za-z_]\w*)', body[j + 1:])
+            if not m:
+                raise StataError('invalid syntax', 198)
+            mname = m.group(1)
+            i = j + 1 + m.end()
+        else:
+            m = re.match(r'([A-Za-z_]\w*)(?:\s*=\s*([A-Za-z_]\w*))?', body[i:])
+            if not m:
+                raise StataError('invalid syntax', 198)
+            names = [m.group(1)]
+            mname = m.group(2) or m.group(1)
+            i += m.end()
+        if mname not in st:
+            raise StataError(f'Mata matrix {mname} not found', 3499)
+        A = _mat(st[mname])
+        if A.ndim == 1:
+            A = A[:, None]
+        if len(names) == 1 and names[0].endswith('*'):
+            names = [f'{names[0][:-1]}{k + 1}' for k in range(A.shape[1])]
+        if len(names) == 1 and A.shape[1] != 1 and A.shape[0] == 1:
+            A = A.T
+        if len(names) != A.shape[1]:
+            raise StataError(f'{len(names)} variable names specified but matrix {mname} has {A.shape[1]} columns', 198)
+        items.append((names, A))
+    d = ip.data
+    replace, update, force = o.has('replace'), o.has('update'), o.has('force')
+    for names, A in items:
+        for nm in names:
+            if d.has(nm) and not (replace or update):
+                raise StataError(f'variable {nm} already exists\n    Either specify a different variable name or '
+                                 "specify getmata's replace\n    option.", 110)
+    for names, A in items:
+        r = A.shape[0]
+        if d.n == 0 and not d.vars:
+            d.set_obs(r)
+        elif r != d.n:
+            if not force:
+                raise StataError('rows of matrix != _N\n    The matrix contains %d rows and the data have %d '
+                                 'observations.  Specify\n    putmata\'s option id() to control alignment or specify '
+                                 'option force to\n    align with the first observation and to extend the data if '
+                                 'necessary.' % (r, d.n), 459)
+            if r > d.n:
+                d.set_obs(r)
+        isstr = A.dtype == object and any(isinstance(x, str) for x in A.ravel())
+        for k, nm in enumerate(names):
+            if isstr:
+                col = np.array([''] * d.n, dtype=object)
+                col[:r] = [str(x) for x in A[:, k]]
+                w = max([1] + [len(s) for s in col])
+                if d.has(nm):
+                    d.cols[nm] = col
+                    d.types[nm] = f'str{w}'
+                else:
+                    d.add_var(nm, col, f'str{w}')
+                continue
+            vals = np.full(d.n, np.nan)
+            vals[:r] = np.asarray(A[:, k], dtype=float)
+            if d.has(nm):
+                if update:
+                    cur = d.cols[nm].astype(float)
+                    vals = np.where(np.isnan(cur), vals, cur)
+                d.cols[nm] = vals
+                d.types[nm] = 'double'      # Stata: a replaced variable is stored as double
+            else:
+                d.add_var(nm, vals, _getmata_type(vals, o.has('double')), fmt='%10.0g')

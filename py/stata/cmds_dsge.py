@@ -351,14 +351,25 @@ def steady_state(m, P, init=None):
 
     u0 = np.zeros(n) if init is None else np.log(np.maximum(init, 1e-300))
     best = None
-    for meth in ('hybr', 'lm'):
-        try:
-            r = sopt.root(f, u0, method=meth, options={'xtol': 1e-15} if meth == 'hybr' else {'xtol': 1e-15,
-                                                                                                  'ftol': 1e-15})
-        except Exception:  # noqa: BLE001
-            continue
-        if np.all(np.isfinite(r.x)) and np.all(np.isfinite(f(r.x))) and np.max(np.abs(f(r.x))) < 1e-8:
-            best = r.x
+    # starting points: the given one, then (when it fails, e.g. a strongly curved labour-supply
+    # equation n^16) shifted and deterministic random starts in logs
+    starts = [u0] + [u0 + s for s in (-1.0, 1.0, -2.0, 2.0)]
+    rs_ = np.random.default_rng(12345)
+    starts += [u0 + rs_.normal(0, 1.5, n) for _ in range(12)]
+    for ust in starts:
+        for meth in ('hybr', 'lm'):
+            try:
+                with np.errstate(all='ignore'):
+                    r = sopt.root(f, ust, method=meth, options={'xtol': 1e-15} if meth == 'hybr' else
+                                  {'xtol': 1e-15, 'ftol': 1e-15})
+            except Exception:  # noqa: BLE001
+                continue
+            with np.errstate(all='ignore'):
+                fr = f(r.x)
+            if np.all(np.isfinite(r.x)) and np.all(np.isfinite(fr)) and np.max(np.abs(fr)) < 1e-8:
+                best = r.x
+                break
+        if best is not None:
             break
     if best is None:
         if m.loglin:
@@ -988,8 +999,38 @@ class _Deriv:
                 fp, fpv = self.call(p, i, h * scale)
             it += 1
         if not (np.isfinite(fm) and np.isfinite(fp)):
-            return None
+            return self._one_sided(i, h, scale * 2.0 ** (it - 1))
         return self._h_2(i, h, scale, fp, fm, fpv, fmv)
+
+    def _one_sided(self, i, h, scale):
+        """Safety net (not in Stata's deriv): at the edge of the region where the model can be solved
+        one side of the central difference stays missing (and the other may be flat at the step the
+        search reached). Take the feasible side alone with the step grown until the change reaches
+        the goal, mirrored into a central difference (zero second derivative), so that the
+        optimizer can move back into the interior instead of stopping."""
+        goal0 = (abs(self.value) + self.goals[0]) * self.goals[0]
+        p = self.params
+        for side in (1.0, -1.0):
+            sc = scale
+            last = None
+            for _ in range(80):
+                f1, v1 = self.call(p, i, side * h * sc)
+                if not np.isfinite(f1):
+                    break
+                last = (sc, f1, v1)
+                if abs(f1 - self.value) >= goal0:
+                    break
+                sc *= 2
+            if last is None or not abs(last[1] - self.value) > 0:
+                continue
+            sc, f1, v1 = last
+            v2 = (2 * np.asarray(self.value_v) - np.asarray(v1)) if (v1 is not None and self.value_v is not None) \
+                else None
+            f2 = 2 * self.value - f1
+            if side > 0:
+                return sc, f1, f2, v1, v2
+            return sc, f2, f1, v2, v1
+        return None
 
     def _h_2(self, i, h, scale, fph, fmh, fpv, fmv):
         goal0, goal1 = self.goals
@@ -1029,7 +1070,7 @@ class _Deriv:
                     fmh, fmv = self.call(p, i, -h * scale)
                     fph, fpv = self.call(p, i, h * scale)
                     return scale, fph, fmh, fpv, fmv
-                return None
+                return self._one_sided(i, h, bestscale)
             dv = (abs(value - fph) + abs(value - fmh)) / 2
             if dv > 1.1 * bestdv or (dv >= 0.9 * bestdv and scale < bestscale):
                 bestdv, bestscale = dv, scale
@@ -1040,7 +1081,7 @@ class _Deriv:
                 fmh, fmv = self.call(p, i, -h * scale)
                 fph, fpv = self.call(p, i, h * scale)
             else:
-                return None
+                return self._one_sided(i, h, bestscale)
         return scale, fph, fmh, fpv, fmv
 
     # ---------------------------------------------------------------- results
@@ -1765,8 +1806,12 @@ def _run(ip, kind, rest):
     fromv = _parse_from(ip, opts.get('from'), pnames)
     th0 = np.zeros(len(pnames))
     for j, nm in enumerate(pnames):
-        if nm in fromv:
+        if nm in fromv and fromv[nm] != 0:
             th0[j] = fromv[nm]
+        elif nm in fromv:
+            # Stata treats a 0 in from() as "not given" and starts that parameter (structural or
+            # shock standard deviation) at 0.2 + 0.01*j
+            th0[j] = 0.2 + 0.01 * (j + 1)
         elif j < npar and nm in m.init:
             th0[j] = m.init[nm]
         elif j < npar:
@@ -1906,7 +1951,7 @@ def _post(ip, fit, kind, rest):
     tvals = np.asarray(d.cols[tv], float)[fit.rows]
     s = fit.sol
     nx = len(m.states)
-    rank = 0 if fit.solve else int(np.linalg.matrix_rank(fit.V))
+    rank = 0 if fit.solve else int(np.linalg.matrix_rank(np.where(np.isfinite(fit.V), fit.V, 0.0)))
     vals = {'N': fit.N, 'll': fit.ll if np.isfinite(fit.ll) else None, 'k': len(fit.pnames), 'ic': fit.ic,
             'rank': rank, 'converged': fit.conv, 'k_state': nx, 'k_control': len(m.controls),
             'k_shock': len(m.shocked), 'k_observed': len(m.observed), 'k_dv': len(m.observed),

@@ -942,6 +942,10 @@ def cmd_postfile(ip, cmd, rest, by):
         types.append(cur_type)
         cur_type = 'float'
     ip.postfiles[h] = {'names': names, 'types': types, 'rows': [], 'file': unquote(m.group(3))}
+    fn_ = unquote(m.group(3))
+    shown = fn_ if os.path.splitext(fn_)[1] else fn_ + '.dta'
+    if m.group(4) and re.search(r'\breplace\b', m.group(4)) and not os.path.exists(ip.path(shown)):
+        ip.txt(f'(file {shown} not found)\n')      # as Stata, when replace finds no file
 
 
 @command('post')
