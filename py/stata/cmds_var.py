@@ -1418,6 +1418,9 @@ def cmd_irf(ip, cmd, rest, by):
     sub = rest.split(None, 1)[0] if rest else ''
     body = rest[len(sub):]
     st = _irf_state(ip)
+    if not sub:
+        ip.txt(f'(file {st["active"]} now active)\n' if st['active'] else 'no irf file active\n')
+        return
     if sub == 'set':
         p = parse_command(body)
         if p.opts.has('clear'):
@@ -1480,7 +1483,8 @@ def _irf_create(ip, body):
     if not name:
         raise StataError('irf name required', 198)
     est = ip.est
-    if est is None or est.get('cmd') not in ('var', 'vec'):
+    hook = est.get('irf_hook') if est is not None else None   # dsge / dsgenl (cmds_dsge)
+    if hook is None and (est is None or est.get('cmd') not in ('var', 'vec')):
         raise StataError('irf create can only be used after var or svar', 198)
     st = _irf_state(ip)
     setraw = p.opts.get('set')
@@ -1499,7 +1503,10 @@ def _irf_create(ip, body):
     step = int(p.opts.get('step', 2) or 8)
     level = float(p.opts.get('level', 1) or 95)
     order = p.opts.get('order', 1)
-    if est.get('cmd') == 'var':
+    imps = None
+    if hook is not None:
+        r, endn, model, imps = hook(step, level)
+    elif est.get('cmd') == 'var':
         s = est['_sys']
         endn = [n for n, _, _ in s.endog]
         if order:
@@ -1512,7 +1519,7 @@ def _irf_create(ip, body):
     else:
         r, endn = _vec_irf(est, step)
         model = 'vec'
-    f[name] = {'res': r, 'order': endn, 'step': step, 'model': model, 'level': level}
+    f[name] = {'res': r, 'order': endn, 'step': step, 'model': model, 'level': level, 'impulses': imps}
     _irf_touch(ip)
     ip.txt(f'(file {st["active"]} updated)\n')
 
@@ -1575,15 +1582,14 @@ def _irf_table(ip, body):
     for nm in names:
         r = f[nm]
         if not stats:
-            stl = ['irf', 'oirf', 'sirf', 'fevd', 'sfevd'] if r['model'] == 'var' else ['irf', 'oirf', 'sirf',
-                                                                                         'fevd', 'sfevd']
+            stl = ['irf'] if r['model'] in ('dsge', 'dsgenl') else ['irf', 'oirf', 'sirf', 'fevd', 'sfevd']
         else:
             stl = stats
         order = r['order']
-        imps = imp_opt.split() if imp_opt else order
+        imps = imp_opt.split() if imp_opt else (r.get('impulses') or order)
         resps = resp_opt.split() if resp_opt else order
         for im in imps:
-            if im not in order:
+            if im not in order or (r.get('impulses') is not None and im not in r['impulses']):
                 raise StataError(f'{im} is not a valid impulse', 498)
             for rs in resps:
                 if rs not in order:
@@ -1593,10 +1599,14 @@ def _irf_table(ip, body):
                     triples.append(key)
                 ku = triples.index(key) + 1
                 ii, jj = order.index(im), order.index(rs)
-                ci = not noci and r['model'] == 'var'
+                ci = not noci and r['model'] in ('var', 'dsge', 'dsgenl')
                 for sname in stl:
                     if sname not in _STATNAMES:
                         raise StataError(f'{sname} invalid statistic', 198)
+                    if r['model'] == 'dsge' and sname not in r['res']:
+                        raise StataError(f'statistic {sname} not available after dsge', 198)
+                    if r['model'] == 'dsgenl' and sname not in r['res']:
+                        raise StataError(f'{sname} not valid', 198)
                     if sname in r['res']:
                         v = r['res'][sname][:, jj, ii]
                         sd = r['res']['std' + sname][:, jj, ii] if ('std' + sname) in r['res'] else \
@@ -1625,7 +1635,7 @@ def _irf_table(ip, body):
             cpos += len(blocks[b]) * lcol
             b += 1
         _irf_print_table(ip, tb, H)
-    if not noci and any(f[nm]['model'] == 'var' for nm in names):
+    if not noci and any(f[nm]['model'] in ('var', 'dsge', 'dsgenl') for nm in names):
         ip.txt(f'{g_fmt(level, 9)}% lower and upper bounds reported.\n')
     for i, (nm, im, rs) in enumerate(triples):
         line = f'({i + 1}) irfname = {nm}, impulse = {im}, and response = {rs}.'
@@ -1712,7 +1722,7 @@ def _irf_graph(ip, body):
     for nm in names:
         r = f[nm]
         order = r['order']
-        imps = imp_opt.split() if imp_opt else order
+        imps = imp_opt.split() if imp_opt else (r.get('impulses') or order)
         resps = resp_opt.split() if resp_opt else order
         for im in imps:
             for rs in resps:
@@ -1736,7 +1746,7 @@ def _irf_graph(ip, body):
         for si, sname in enumerate(stats):
             v = r['res'][sname][:, jj, ii]
             col = stata_color(colors[si % 3])
-            if not noci and r['model'] == 'var' and ('std' + sname) in r['res']:
+            if not noci and r['model'] in ('var', 'dsge', 'dsgenl') and ('std' + sname) in r['res']:
                 sd = r['res']['std' + sname][:, jj, ii]
                 h = ax.fill_between(steps, v - z * sd, v + z * sd, color=(0.85, 0.85, 0.85), lw=0)
                 handles.setdefault('95% CI' if len(stats) == 1 else f'95% CI for {sname}', h)

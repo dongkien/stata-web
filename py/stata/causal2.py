@@ -1,5 +1,6 @@
 """SCM (synth2), staggered DID (csdid), SDID, didregress, ritest."""
 import math
+import sys
 import re
 
 import numpy as np
@@ -23,22 +24,89 @@ def _num(s, default=None):
 
 
 # ================================================================ synth (core)
+# scipy nnls with a penalty row (validated against Stata) in Python; in the browser (Pyodide, scipy 1.14)
+# nnls is a slow pure-Python routine that often fails on this problem, so the exact active-set solver is used
+USE_NNLS = sys.platform != 'emscripten'
+
+
+def _simplex_active(A, b, maxiter=None):
+    """Active-set solver for min ||A w - b||^2 s.t. w >= 0, sum(w) = 1, with the equality handled
+    exactly (no penalty row). Same algorithm in the browser and in Python, about 1 ms per call.
+    Returns None if it does not converge."""
+    m, n = A.shape
+    G = A.T @ A
+    c = A.T @ b
+    tol = 1e-11 * max(1.0, float(np.abs(G).max()))
+
+    def solve_eq(P):
+        idx = np.flatnonzero(P)
+        k = len(idx)
+        K = np.zeros((k + 1, k + 1))
+        K[:k, :k] = G[np.ix_(idx, idx)]
+        K[:k, k] = 1.0
+        K[k, :k] = 1.0
+        rhs = np.r_[c[idx], 1.0]
+        try:
+            sol = np.linalg.solve(K, rhs)
+        except np.linalg.LinAlgError:
+            sol = np.linalg.lstsq(K, rhs, rcond=None)[0]
+        z = np.zeros(n)
+        z[idx] = sol[:k]
+        return z
+    res = np.sum((A - b[:, None]) ** 2, axis=0)
+    x = np.zeros(n)
+    x[int(np.argmin(res))] = 1.0          # start at the best single donor
+    P = x > 0
+    it, itmax = 0, maxiter or 20 * n + 100
+    while True:
+        it += 1
+        if it > itmax:
+            return None
+        g = G @ x - c
+        mu = -float(np.mean(g[P]))
+        cand = np.where(~P, g + mu, np.inf)   # reduced gradient off the active set
+        j = int(np.argmin(cand))
+        if cand[j] >= -tol:
+            break
+        P[j] = True
+        while True:
+            it += 1
+            if it > itmax:
+                return None
+            z = solve_eq(P)
+            if np.all(z[P] > 0):
+                x = z
+                break
+            neg = P & (z <= 0)
+            alpha = float(np.min(x[neg] / (x[neg] - z[neg])))
+            x = x + alpha * (z - x)
+            P = P & (x > 1e-14)
+            x[~P] = 0.0
+            x = x / x.sum()
+    return x
+
+
 def _simplex_ls(A, b, Vd=None):
-    """min ||A w - b||^2_V  s.t. w >= 0, sum w = 1 (via NNLS with heavy penalty)."""
-    from scipy.optimize import nnls
+    """min ||A w - b||^2_V  s.t. w >= 0, sum w = 1."""
     if Vd is not None:
         s = np.sqrt(Vd)
         A = A * s[:, None]
         b = b * s
-    scale = max(1.0, float(np.abs(A).max()))
-    lam = 1e4 * scale
-    A2 = np.vstack([A, lam * np.ones((1, A.shape[1]))])
-    b2 = np.concatenate([b, [lam]])
-    try:
-        w, _ = nnls(A2, b2, maxiter=5000)
-    except RuntimeError:
-        # scipy 1.12-1.14 (the Pyodide build) nnls can stop at maxiter on this penalised problem:
-        # solve the simplex-constrained least squares directly instead
+    w = None
+    if USE_NNLS:
+        from scipy.optimize import nnls
+        scale = max(1.0, float(np.abs(A).max()))
+        lam = 1e4 * scale
+        try:
+            # a modest iteration cap: native scipy converges in a few dozen steps; the Pyodide build either
+            # converges as fast or never, and then the exact active-set solver below takes over
+            w, _ = nnls(np.vstack([A, lam * np.ones((1, A.shape[1]))]), np.concatenate([b, [lam]]),
+                        maxiter=10 * A.shape[1] + 50)
+        except RuntimeError:
+            w = None
+    if w is None:
+        w = _simplex_active(A, b)
+    if w is None:
         w = _simplex_slsqp(A, b)
     s_ = w.sum()
     if s_ > 0:

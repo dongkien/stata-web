@@ -66,6 +66,8 @@ class Data:
         self.ts = None        # dict(panel=, time=, delta=1)
         self.n = 0
         self.filename = ''
+        self.timestamp = ''
+        self.saved_fp = None   # fingerprint when last loaded/saved (describe's "changed")
 
     # ------------------------------------------------------------------
     def copy(self):
@@ -81,9 +83,43 @@ class Data:
         d.notes = list(self.notes)
         d.label = self.label
         d.ts = dict(self.ts) if self.ts else None
+        d.chars = {k: dict(v) for k, v in self.chars.items()}
         d.n = self.n
         d.filename = self.filename
+        d.timestamp = self.timestamp
+        d.saved_fp = self.saved_fp
         return d
+
+    def fingerprint(self):
+        """Hash of the dataset contents and attributes; the order of observations is ignored, since
+        Stata's sort does not mark the data as changed."""
+        import hashlib
+        h = hashlib.md5()
+        meta = (self.vars, [self.types[v] for v in self.vars], [self.formats.get(v) for v in self.vars],
+                sorted(self.varlab.items()), sorted(self.vallab.items()),
+                sorted((k, sorted(v.items())) for k, v in self.labels.items()), self.label, self.n,
+                sorted((k, sorted(v.items())) for k, v in self.chars.items()), list(self.notes))
+        h.update(repr(meta).encode('utf-8', 'replace'))
+        acc = np.zeros(self.n, dtype=np.uint64)
+        mul = np.uint64(1000003)
+        with np.errstate(over='ignore'):
+            for v in self.vars:
+                col = self.cols[v]
+                if is_str_type(self.types[v]):
+                    hv = np.array([hash(str(x)) & 0xFFFFFFFFFFFFFFFF for x in col], dtype=np.uint64)
+                else:
+                    a = np.array(col, dtype=np.float64)
+                    a[np.isnan(a)] = 1.2345e300
+                    hv = a.view(np.uint64)
+                acc = (acc * mul) ^ hv
+            h.update(str(int(acc.sum(dtype=np.uint64))).encode())
+        return h.hexdigest()
+
+    def changed(self):
+        """describe's r(changed): the data differ from the version last used or saved."""
+        if self.saved_fp is None:
+            return bool(self.vars or self.n)
+        return self.fingerprint() != self.saved_fp
 
     @property
     def N(self):
@@ -180,7 +216,7 @@ class Data:
     def drop_vars(self, names):
         for n in names:
             self.vars.remove(n)
-            for d in (self.cols, self.types, self.varlab, self.vallab, self.formats):
+            for d in (self.cols, self.types, self.varlab, self.vallab, self.formats, self.chars):
                 d.pop(n, None)
         if self.ts and (self.ts.get('panel') in names or self.ts.get('time') in names):
             self.ts = None
@@ -205,7 +241,7 @@ class Data:
             raise StataError(f'{new} already defined', 110)
         i = self.vars.index(old)
         self.vars[i] = new
-        for d in (self.cols, self.types, self.varlab, self.vallab, self.formats):
+        for d in (self.cols, self.types, self.varlab, self.vallab, self.formats, self.chars):
             if old in d:
                 d[new] = d.pop(old)
         self.sortedby = [new if s == old else s for s in self.sortedby]
@@ -265,7 +301,7 @@ def default_format(typ):
             w = int(typ[3:])
         except ValueError:
             w = 9
-        return '%' + str(w) + 's'
+        return '%' + str(max(9, w)) + 's'      # Stata: str1-str9 display with %9s
     return {'byte': '%8.0g', 'int': '%8.0g', 'long': '%12.0g', 'float': '%9.0g',
             'double': '%10.0g'}[typ]
 
@@ -294,6 +330,10 @@ def read_dta(path):
             dlabel = r.data_label
         except Exception:
             dlabel = ''
+        try:
+            tstamp = r.time_stamp or ''
+        except Exception:  # noqa: BLE001
+            tstamp = ''
     d = Data()
     d.n = len(df)
     for i, c in enumerate(df.columns):
@@ -321,6 +361,8 @@ def read_dta(path):
         chars = _read_chars(path)
     except Exception:  # noqa: BLE001
         chars = {}
+    # char list shows the file order; new characteristics go in front (dict order is reversed)
+    d.chars = {k: dict(reversed(list(v.items()))) for k, v in chars.items() if k == '_dta' or k in d.cols}
     dta = chars.get('_dta', {})
     tvar = dta.get('_TStvar') or dta.get('tis')
     pvar = dta.get('_TSpanel') or dta.get('iis') or None
@@ -333,7 +375,41 @@ def read_dta(path):
             except Exception:  # noqa: BLE001
                 delta = 1.0
         d.ts = {'panel': pvar if pvar in d.cols else None, 'time': tvar, 'delta': delta}
+    try:
+        srt = _read_sortlist(path, len(d.vars))
+        d.sortedby = [d.vars[k - 1] for k in srt if 1 <= k <= len(d.vars)]
+    except Exception:  # noqa: BLE001
+        pass
+    d.timestamp = tstamp
+    d.saved_fp = d.fingerprint()
     return d
+
+
+def _read_sortlist(path, nvar):
+    """Sort order stored in a .dta file (formats 117-119): 1-based variable numbers."""
+    import re as _re
+    import struct as _st
+    with open(path, 'rb') as fh:
+        b = fh.read()
+    rel = _re.search(rb'<release>(\d+)</release>', b[:300])
+    if not rel:
+        return []
+    size = 4 if int(rel.group(1)) >= 119 else 2
+    lsf = b'<byteorder>LSF' in b[:300]
+    i = b.find(b'<sortlist>')
+    if i < 0:
+        return []
+    i += len(b'<sortlist>')
+    out = []
+    for k in range(nvar + 1):
+        raw = b[i + k * size:i + (k + 1) * size]
+        if len(raw) < size:
+            break
+        v = _st.unpack(('<' if lsf else '>') + ('I' if size == 4 else 'H'), raw)[0]
+        if v == 0:
+            break
+        out.append(v)
+    return out
 
 
 def _stata_hex(s):
@@ -417,3 +493,29 @@ def write_dta(d, path):
     except TypeError:
         df.to_stata(path, write_index=False, version=118,
                     variable_labels={k: v[:80] for k, v in d.varlab.items() if k in d.cols})
+    try:
+        _write_sortlist(path, [d.vars.index(v) + 1 for v in d.sortedby if v in d.vars])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _write_sortlist(path, idx):
+    """pandas leaves the sort list of the .dta empty; store the sort order as Stata does."""
+    import re as _re
+    import struct as _st
+    if not idx:
+        return
+    with open(path, 'r+b') as fh:
+        b = fh.read()
+        rel = _re.search(rb'<release>(\d+)</release>', b[:300])
+        i = b.find(b'<sortlist>')
+        j = b.find(b'</sortlist>')
+        if not rel or i < 0 or j < 0:
+            return
+        size = 4 if int(rel.group(1)) >= 119 else 2
+        i += len(b'<sortlist>')
+        if (len(idx) + 1) * size > j - i:
+            return
+        fmt = ('<' if b'<byteorder>LSF' in b[:300] else '>') + ('I' if size == 4 else 'H')
+        fh.seek(i)
+        fh.write(b''.join(_st.pack(fmt, k) for k in idx))

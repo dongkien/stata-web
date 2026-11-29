@@ -69,7 +69,7 @@ json.dumps({'vars': vars_, 'N': d.n, 'files': sorted(files, key=lambda x: x['pat
 
 let xlsxLoaded = false;
 async function ensurePackages(code) {
-  if (!xlsxLoaded && /\b(import|export)\s+excel\b/.test(code)) {
+  if (!xlsxLoaded && /\b(import|export)\s+excel\b|\bputexcel\b/.test(code)) {
     post('status', { text: 'Đang tải openpyxl cho Excel…' });
     // openpyxl is not in the Pyodide distribution: install the pure-Python wheel from PyPI
     await py.loadPackage(['micropip']);

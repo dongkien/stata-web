@@ -1,0 +1,7 @@
+{
+  "name": "stataweb-pyodide-tests",
+  "private": true,
+  "type": "module",
+  "description": "Run every examples/do file inside Pyodide (the browser engine) from Node: npm install && node runall.mjs <outdir> [filter]",
+  "dependencies": { "pyodide": "0.27.7" }
+}

@@ -78,7 +78,13 @@ def _commas(intpart):
 
 def fmt_num(x, fmt):
     """Apply a Stata %fmt to a number; returns string padded to width."""
-    m = _FMT_RE.match(fmt.strip())
+    fs = fmt.strip()
+    if fs.startswith('%t') or fs.startswith('%-t'):
+        from .funcs_extra import tfmt
+        r = tfmt(x, fs)
+        if r is not None:
+            return r
+    m = _FMT_RE.match(fs)
     if not m:
         return g_fmt(x)
     left, zero, w, d, typ, comma = m.groups()
@@ -140,23 +146,18 @@ def fmt_any(v, fmt=None):
 
 
 def num_to_macro(x):
-    """String form of a number stored in a macro / displayed by `=exp'."""
+    """String form of a number stored in a macro / displayed by `=exp' (Stata: %18.0g, i.e. up to
+    16 significant digits: 1/3 -> .3333333333333333, 1e16 -> 1.00000000000e+16)."""
     if is_missing(x):
         return '.'
-    if isinstance(x, (int, np.integer)):
+    if isinstance(x, (int, np.integer)) and abs(int(x)) < 10 ** 15:
         return str(int(x))
     x = float(x)
+    if math.isinf(x) or abs(x) >= 8.988e307:
+        return '.'
     if x == int(x) and abs(x) < 1e15:
         return str(int(x))
-    s = repr(x)
-    if 'e' in s:
-        mant, ex = s.split('e')
-        exn = int(ex)
-        if -5 <= exn < 0:
-            s = f'{x:.{17}f}'.rstrip('0')
-        else:
-            return f'{mant}e{"+" if exn >= 0 else "-"}{abs(exn):02d}'
-    return _strip0(s)
+    return g_fmt(x, 18).strip()
 
 
 def display_num(x):

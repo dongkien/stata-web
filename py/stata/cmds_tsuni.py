@@ -1330,7 +1330,7 @@ def cmd_tsfilter(ip, cmd, rest, by):
     body = p.body.strip()
     parts = body.split(None, 1)
     if not parts:
-        raise StataError('invalid syntax', 198)
+        raise StataError('filter invalid; valid values are bk, bw, cf, or hp', 198)
     filt = parts[0]
     if filt not in ('hp', 'bk', 'cf', 'bw'):
         raise StataError(f'filter {filt} invalid; valid values are bk, bw, cf, or hp', 198)

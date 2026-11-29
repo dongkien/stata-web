@@ -12,9 +12,10 @@ from .syntax import parse_terms, split_top
 
 
 class Col:
-    __slots__ = ('name', 'values', 'base', 'omitted', 'term', 'group', 'level', 'kind', 'vars', 'compact')
+    __slots__ = ('name', 'values', 'base', 'omitted', 'term', 'group', 'level', 'kind', 'vars', 'compact', 'empty')
 
     def __init__(self, **kw):
+        self.empty = False
         self.base = False
         self.omitted = False
         self.compact = False
@@ -153,7 +154,9 @@ def build_design(ip, d, tokens, mask, override=None, levels_from=None, base_over
             if factor_vars:
                 if len(t) > 1 and any(c.kind == 'c' for c in t) and len(factor_vars) >= 1:
                     group = '#'.join((('c.' + d.resolve(c.var)) if c.kind == 'c' else d.resolve(c.var)) for c in t)
-                lab = ' '.join(_level_label(d, var, l) for var, l in labbits)
+                # Stata joins the levels of an interaction with '#' when a value label is involved
+                sep = '#' if (len(labbits) > 1 and any(var in d.vallab for var, _ in labbits)) else ' '
+                lab = sep.join(_level_label(d, var, l) for var, l in labbits)
                 kind = 'factor'
             else:
                 lab = ''
@@ -220,6 +223,34 @@ def _split_name(name, w=12):
     return [abbrev(name, w)]
 
 
+def _disp_group(group):
+    """Display name of an interaction term: factor parts first, continuous (c.) parts last, as Stata."""
+    parts = group.split('#')
+    if len(parts) < 2:
+        return group
+    return '#'.join([q for q in parts if not q.startswith('c.')] + [q for q in parts if q.startswith('c.')])
+
+
+def _split_pieces(name, w):
+    """Split a long term name over several label lines: after each '#', then after 'c.' if needed."""
+    if len(name) <= w:
+        return [name]
+    out = []
+    for part in re.findall(r'[^#]+#?', name):
+        if len(part) > w and '.' in part:
+            k = part.index('.') + 1
+            out.append(part[:k])
+            part = part[k:]
+        out.append(abbrev(part, w) if len(part) > w else part)
+    return out
+
+
+def _name_need(name, maxw):
+    if len(name) <= maxw:
+        return len(name)
+    return max(len(q) for q in _split_pieces(name, maxw))
+
+
 def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None, show_base=False,
                extra_rows=None, eq_title=None, colhead=None, width=78, eform=False, aux=None,
                header=True, footer=True):
@@ -243,32 +274,51 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
         crit = sps.norm.ppf(1 - alpha)
     hdr2 = 'Coefficient  Std. err.' if not robust else 'Coefficient  std. err.'
     statlab = '      t    P>|t|' if stat == 't' else '      z    P>|z|'
+    idx = list(range(len(names)))
+    # _cons last
+    order = [i for i in idx if names[i] != '_cons'] + [i for i in idx if names[i] == '_cons']
+
+    def _hidden(i):
+        ci_ = info[i] if info else None
+        if ci_ is None:
+            return False
+        if ci_.kind == 'aux':
+            return True
+        # a base level is hidden, unless it identifies no observations (Stata shows it as "(empty)")
+        return ci_.base and not show_base and not getattr(ci_, 'empty', False)
+    shown = [i for i in order if not _hidden(i)]
+    # label column: 12 wide, stretched (up to the line size) when a long term name fits, else split
+    maxw = min(32, 12 + max(0, int(getattr(ip, 'linesize', 80) or 80) - 79))
+    longnames = []
+    for i in shown:
+        ci_ = info[i] if info else None
+        if ci_ is not None and ci_.kind == 'factor' and not ci_.compact:
+            longnames.append(_disp_group(ci_.group))
+        elif ci_ is not None and ci_.kind == 'cinter':
+            longnames.append(names[i])
+    W = 12
+    for nm_ in longnames:
+        W = max(W, _name_need(nm_, maxw))
+    W = min(W, maxw)
     if header:
-        ip.txt('-' * 78 + '\n')
+        ip.txt('-' * (W + 66) + '\n')
         if robust:
             # Stata centres the label over the std. err. column (Robust, Newey–West, Semirobust)
-            ip.txt(f'{"":>12} |{" " * (18 - len(robust) // 2)}{robust}\n' if len(robust) < 14 else f'{"":>12} | {robust}\n')
-        dv = _split_name(depvar)
+            ip.txt(f'{"":>{W}} |{" " * (18 - len(robust) // 2)}{robust}\n' if len(robust) < 14 else f'{"":>{W}} | {robust}\n')
+        dv = _split_name(depvar, W)
         if len(dv) > 1:
-            ip.txt(f'{dv[0]:>12} |\n')
+            ip.txt(f'{dv[0]:>{W}} |\n')
         tail = '     [95% conf. interval]' if beta is None else ' ' * 21 + 'Beta'
         if level != 95 and beta is None:
             tail = f'     [{level}% conf. interval]'
         lab = colhead or hdr2
-        ip.txt(f'{dv[-1]:>12} | {lab}{statlab}{tail}\n')
-    ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
+        ip.txt(f'{dv[-1]:>{W}} | {lab}{statlab}{tail}\n')
+    ip.txt('-' * (W + 1) + '+' + '-' * 64 + '\n')
     if eq_title:
-        ip.res(f'{eq_title:<12}')
+        ip.res(f'{eq_title:<{W}}')
         ip.txt(' |\n')
-    lastgroup = None
-    idx = list(range(len(names)))
-    # _cons last
-    order = [i for i in idx if names[i] != '_cons'] + [i for i in idx if names[i] == '_cons']
-    inter_open = False
     # time-series operators: Stata groups unem, L.unem, L2.unem under one "unem" heading
     # with rows "--.", "L1.", "L2."; a lone L.inf also gets the heading "inf" and the row "L1."
-    shown = [i for i in order if not (info and info[i] is not None and
-                                      ((info[i].base and not show_base) or info[i].kind == 'aux'))]
 
     def _tsparts(nm_):
         m_ = re.match(r'^(?:o\.)?([LDFS])(\d*)\.([A-Za-z_]\w*)$', nm_)
@@ -292,73 +342,75 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
             ts_end.add(grp_[-1])
         k_ = j_ + 1
     printed = False
-    for i in order:
-        prev_inter = inter_open
+    need_blank = False
+    lastgroup = None
+
+    def _blank():
+        ip.txt(f'{"":>{W}} |\n')
+    for pos_, i in enumerate(shown):
         ci = info[i] if info else None
-        if ci is not None and ci.base and not show_base:
-            continue
-        if ci is not None and ci.kind == 'aux':
-            continue
         nm = names[i]
-        split_inter = ci is not None and ci.kind == 'cinter' and len(_split_name(nm)) > 1
-        if inter_open and not split_inter and not (ci is not None and ci.kind == 'factor' and not ci.compact
-                                                   and ci.group != lastgroup):
-            # Stata closes a two-line interaction label with an empty row
-            ip.txt(f'{"":>12} |\n')
-        elif i in ts_start and printed and not inter_open:
-            ip.txt(f'{"":>12} |\n')
-        inter_open = False
-        printed = True
+        nxt = info[shown[pos_ + 1]] if (info and pos_ + 1 < len(shown)) else None
         if i in ts_lab:
             if i in ts_start:
-                ip.txt(f'{abbrev(_tsparts(nm)[0], 12):>12} |\n')
+                if printed or need_blank:
+                    _blank()
+                ip.txt(f'{abbrev(_tsparts(nm)[0], W):>{W}} |\n')
+            elif need_blank:
+                _blank()
             rowname = ts_lab[i]
             lastgroup = None
-            if i in ts_end:
-                inter_open = True
+            need_blank = i in ts_end
         elif ci is not None and ci.kind == 'factor' and not ci.compact:
             if ci.group != lastgroup:
-                ip.txt(f'{"":>12} |\n')
-                gl = _split_name(ci.group)
+                if printed or need_blank:
+                    _blank()
+                gl = _split_pieces(_disp_group(ci.group), W)
                 for g in gl[:-1]:
-                    ip.txt(f'{g:>12} |\n')
-                ip.txt(f'{gl[-1]:>12} |\n')
+                    ip.txt(f'{g:>{W + 1}}|\n' if g.endswith('#') else f'{g:>{W}} |\n')
+                ip.txt(f'{gl[-1]:>{W}} |\n')
                 lastgroup = ci.group
+                nrows = 1
+                while pos_ + nrows < len(shown) and info[shown[pos_ + nrows]] is not None and \
+                        info[shown[pos_ + nrows]].kind == 'factor' and info[shown[pos_ + nrows]].group == ci.group:
+                    nrows += 1
+                single = (nrows == 1 and len(ci.vars or []) == 1 and '#' not in ci.group)
             label = ci.level
-            if len(label) > 10:
-                label = label[:10]
-            rowname = f'{label:>11} '
+            if len(label) > W - 2:
+                label = label[:W - 2]
+            rowname = f'{label:>{W - 1}} '
+            last_in_block = not (nxt is not None and nxt.kind == 'factor' and not nxt.compact and nxt.group == ci.group)
+            need_blank = last_in_block and not single
+        elif ci is not None and ci.kind == 'cinter' and len(_split_pieces(nm, W)) > 1:
+            if printed or need_blank:
+                _blank()
+            parts = _split_pieces(nm, W)
+            for pp in parts[:-1]:
+                ip.txt(f'{pp:>{W + 1}}|\n' if pp.endswith('#') else f'{pp:>{W}} |\n')
+            rowname = parts[-1]
+            lastgroup = None
+            need_blank = True
         else:
+            if need_blank:
+                _blank()
             if ci is not None and ci.kind == 'factor' and ci.compact:
-                rowname = abbrev(nm.replace('b.', '.'), 12)
-                if lastgroup is not None:
-                    pass
-                lastgroup = None
-            elif ci is not None and ci.kind == 'cinter':
-                parts = _split_name(nm)
-                if len(parts) > 1:
-                    # c.exper#c.exper: empty row, "c.exper#" flush against the bar, then the row
-                    if not prev_inter:
-                        ip.txt(f'{"":>12} |\n')
-                    for pp in parts[:-1]:
-                        ip.txt(f'{pp:>13}|\n')
-                    inter_open = True
-                rowname = parts[-1]
-                lastgroup = None
+                rowname = abbrev(nm.replace('b.', '.'), W)
             else:
-                if lastgroup is not None and nm != '_cons':
-                    pass
-                if lastgroup is not None and nm == '_cons':
-                    ip.txt(f'{"":>12} |\n')
-                rowname = abbrev(nm.replace('o.', ''), 12)
-                lastgroup = None
-        ip.txt(f'{rowname:>12} |')
+                rowname = nm if (ci is not None and ci.kind == 'cinter') else abbrev(nm.replace('o.', ''), W)
+            lastgroup = None
+            need_blank = False
+        printed = True
+        ip.txt(f'{rowname:>{W}} |')
+        if ci is not None and getattr(ci, 'empty', False):
+            ip.res(f'{"1" if eform else "0":>11}')
+            ip.txt('  (empty)\n')
+            continue
         if ci is not None and ci.base:
-            ip.res(f'{"0":>11}')
+            ip.res(f'{"1" if eform else "0":>11}')
             ip.txt('  (base)\n')
             continue
         if (ci is not None and ci.omitted) or (se[i] == 0 and b[i] == 0 and nm != '_cons'):
-            ip.res(f'{"0":>11}')
+            ip.res(f'{"1" if eform else "0":>11}')
             ip.txt('  (omitted)\n')
             continue
         t = b[i] / se[i] if se[i] > 0 else np.nan
@@ -382,14 +434,14 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
             tail = f'{g_fmt(bv, 9) if not np.isnan(bv) else ".":>25}'
         ip.res(f'{g_fmt(bshow, 9):>11}{g_fmt(seshow, 9):>11}{tstr}{pstr}{tail}\n')
     for grp in (aux or []):
-        ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
+        ip.txt('-' * (W + 1) + '+' + '-' * 64 + '\n')
         for lab_, bb, ss, showz, lo, hi in grp:
             if lo is None:
                 lo, hi = bb - crit * ss, bb + crit * ss
             if lab_.startswith('var('):
-                ip.txt(f'{lab_:>13}|')
+                ip.txt(f'{lab_:>{W + 1}}|')
             else:
-                ip.txt(f'{abbrev(lab_, 12):>12} |')
+                ip.txt(f'{abbrev(lab_, W):>{W}} |')
             zp = ''
             if showz:
                 z = bb / ss if ss > 0 else np.nan
@@ -399,13 +451,13 @@ def coef_table(ip, est, stat='t', robust=None, level=95, depvar=None, beta=None,
                 zp = ' ' * 17
             ip.res(f'{g_fmt(bb, 9):>11}{g_fmt(ss, 9):>11}{zp}{g_fmt(lo, 9):>13}{g_fmt(hi, 9):>12}\n')
     if extra_rows:
-        ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
+        ip.txt('-' * (W + 1) + '+' + '-' * 64 + '\n')
         for nm, val, note in extra_rows:
-            ip.txt(f'{nm:>12} |')
+            ip.txt(f'{nm:>{W}} |')
             ip.res(f'{g_fmt(val, 9):>11}')
             ip.txt((f'   {note}' if note else '') + '\n')
     if footer:
-        ip.txt('-' * 78 + '\n')
+        ip.txt('-' * (W + 66) + '\n')
 
 
 def header_line(ip, left, key, val, valfmt=None, left_style='txt'):

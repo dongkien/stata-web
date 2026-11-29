@@ -121,6 +121,41 @@ def strip_block_comments(src):
     return ''.join(out)
 
 
+def _collapse_ws(text):
+    """Lines stored in a program or a loop/if block are executed by Stata with every run of blanks
+    outside quotes ("..." and `"..."') reduced to one space (global M a     b -> "a b")."""
+    if '  ' not in text and '\t' not in text:
+        return text
+    out = []
+    i, n = 0, len(text)
+    depth = 0          # compound quotes `"..."'
+    inq = False        # simple "..."
+    while i < n:
+        c = text[i]
+        if text.startswith('`"', i):
+            depth += 1
+            out.append('`"')
+            i += 2
+            continue
+        if depth and text.startswith('"\'', i):
+            depth -= 1
+            out.append('"\'')
+            i += 2
+            continue
+        if not depth and c == '"':
+            inq = not inq
+        if not depth and not inq and c in ' \t':
+            j = i
+            while j < n and text[j] in ' \t':
+                j += 1
+            out.append(' ')
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
 def _strip_line_comment(line):
     """Remove // comments (preceded by whitespace or at start), respecting quotes."""
     if line.lstrip().startswith('//'):
@@ -145,11 +180,14 @@ def preprocess(src):
         src = src[1:]
     src = strip_block_comments(src)
     rawlines = src.split('\n')
+    if len(rawlines) > 1 and not rawlines[-1].strip():
+        rawlines.pop()          # a final newline does not start another line
     lines = []
     buf, rawbuf, start = '', [], None
     delim_semicolon = False
     for no, ln in enumerate(rawlines, 1):
-        if not buf and ln.strip().startswith('*'):
+        if not buf and not delim_semicolon and ln.strip().startswith('*'):
+            lines.append(Line('', ln, no))          # echo-only line (Stata shows ". * comment")
             continue
         stripped = ln.strip()
         if re.match(r'^#d(elimit)?\s+;', stripped):
@@ -173,11 +211,16 @@ def preprocess(src):
                 rawbuf, start = [], None
             continue
         if cont:
-            buf += code.rstrip() + ' '
+            # Stata drops only "///..." and the line break: the spaces before /// and at the start
+            # of the next line stay (tabs become 8 spaces); inside a program or loop the stored line
+            # has its runs of blanks reduced to one anyway (see _collapse_ws)
+            buf += code.expandtabs(8)
             continue
-        buf += code
+        buf += code.expandtabs(8) if buf else code
         if buf.strip():
             lines.append(Line(buf.strip(), '\n'.join(r for r in rawbuf), start))
+        elif len(rawbuf) == 1:
+            lines.append(Line('', rawbuf[0], start))   # blank or // comment line: echo only
         buf, rawbuf, start = '', [], None
     if buf.strip():
         lines.append(Line(buf.strip(), '\n'.join(rawbuf), start or 0))
@@ -187,7 +230,12 @@ def preprocess(src):
 _PROG_RE = re.compile(r'^(?:(?:capture|captur|captu|capt|cap|quietly|qui)\s+)?program\s+(?:(?:define|defin|defi|def)\s+)?'
                       r'(?!(?:drop|dir|di|list|li|l)\b)([A-Za-z_]\w*)\s*(?:,\s*(.*))?$')
 _PREFIX_RE = re.compile(r'^(simulate|simulat|simula|simul|bootstrap|bootstr|bootst|bstrap|bs|jackknife|jackknif|jknife|'
-                        r'jack|statsby|statsb|rolling|rollin|rolli|roll)\b')
+                        r'jack|statsby|statsb|rolling|rollin|rolli|roll|bayes)\b')
+
+
+_TS_MATERIALIZE = {'summarize', 'correlate', 'pwcorr', 'tabstat', 'list', 'spearman', 'ktau', 'mean',
+                   'ci', 'centile', 'inspect', 'codebook', 'histogram', 'kdensity'}
+_TSOP_TOKEN = re.compile(r'(?<![\w.])(?:[LDFS]\d*|[LDFS]\([^)]*\))\.(?:\([^)]*\)|[A-Za-z_]\w*)(?=[\s,]|$)')
 
 
 # ---------------------------------------------------------------- interpreter
@@ -451,7 +499,10 @@ class Interp:
             'current_date': now.strftime('%e %b %Y').strip(),
             'current_time': now.strftime('%H:%M:%S'),
             'pi': math.pi, 'N': float(self.data.n), 'k': float(len(self.data.vars)),
-            'version': 18.0, 'stata_version': 18.0, 'linesize': float(self.linesize),
+            'version': 19.0, 'stata_version': 19.0, 'edition': 'MP', 'edition_real': 'MP', 'flavor': 'IC',
+            'MP': 1.0, 'SE': 1.0, 'processors': 1.0, 'processors_lic': 1.0, 'processors_mach': 1.0,
+            'processors_max': 1.0, 'bit': 64.0, 'machine_type': 'PC (64-bit x86-64)', 'byteorder': 'lohi',
+            'username': 'user', 'hostname': 'stata-web', 'linesize': float(self.linesize),
             'pwd': os.getcwd(), 'level': 95.0, 'seed': str(self.seed), 'filename': self.data.filename,
             'maxvar': 5000.0, 'alpha': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'os': 'Unix', 'dirsep': '/',
             'mindouble': -8.9884656743e+307, 'maxdouble': 8.9884656743e+307, 'epsdouble': 2.220446e-16,
@@ -691,6 +742,8 @@ class Interp:
             self.echo = echo
         try:
             self.exec_block(lines, 0, len(lines), top=True)
+            if self.echo and not self.quiet and '\n' in src.strip('\r\n'):
+                self.out.write('. \n', 'cmd')   # Stata ends a do-file with an empty prompt
             return 0
         except ExitDo:
             return 0
@@ -709,14 +762,29 @@ class Interp:
         finally:
             self.echo = old
 
+    @staticmethod
+    def _wrap_echo(s):
+        if len(s) <= 79:
+            return s + '\n'
+        out = [s[:79]]
+        s = s[79:]
+        while s:
+            out.append('> ' + s[:77])
+            s = s[77:]
+        return '\n'.join(out) + '\n'
+
+    def _echo_logical(self, line, first_prefix, strip_first=True):
+        raw = line.raw.split('\n')
+        first = raw[0].strip() if strip_first else raw[0].rstrip()
+        txt = self._wrap_echo(first_prefix + first)
+        for r in raw[1:]:
+            txt += self._wrap_echo('> ' + r.rstrip())
+        return txt
+
     def echo_line(self, line, prefix='. '):
         if not self.echo or self.quiet:
             return
-        raw = line.raw.split('\n')
-        txt = prefix + raw[0].strip() + '\n'
-        for r in raw[1:]:
-            txt += '> ' + r.strip() + '\n'
-        self.out.write(txt, 'cmd')
+        self.out.write(self._echo_logical(line, prefix), 'cmd')
 
     def find_block_end(self, lines, i):
         """lines[i] opens a block; return index of the closing '}' line."""
@@ -736,19 +804,76 @@ class Interp:
                 depth += 1
         raise StataError('unexpected end of file (missing })', 198)
 
-    def exec_block(self, lines, i0, i1, top=False):
+    def _echo_raw(self, lines, a, b):
+        """Echo lines a..b-1 as Stata does inside a top-level if/else: ". " + the line as typed."""
+        if not self.echo or self.quiet:
+            return
+        for x in range(a, b):
+            ln = lines[x]
+            if ln.text.strip() == '' and not ln.raw.strip():
+                self.out.write('. \n', 'cmd')
+            else:
+                self.out.write(self._echo_logical(ln, '. ', strip_first=False), 'cmd')
+
+    def _top_if(self, lines, i, j):
+        """Top-level if / else if / else block: Stata echoes every line it reads (taken or not),
+        runs the taken branch without empty lines between commands, and leaves one empty line
+        after the closing brace."""
+        header = lines[i].text.strip()[:-1].strip()
+        hx = self.expand(header)
+        if hx.split()[0] == 'if':
+            taken = self.eval_scalar(re.sub(r'^if\s*', '', hx)) != 0
+            self._if_done = taken
+        elif re.match(r'^else\s+if\b', hx):
+            taken = (not getattr(self, '_if_done', True)) and self.eval_scalar(re.sub(r'^else\s+if\s*', '', hx)) != 0
+            self._if_done = getattr(self, '_if_done', True) or taken
+        else:
+            taken = not getattr(self, '_if_done', True)
+            self._if_done = True
+        self.echo_line(lines[i])
+        if taken:
+            self.exec_block(lines, i + 1, j, ifecho=True)
+        else:
+            self._echo_raw(lines, i + 1, j)
+        self._echo_raw(lines, j, j + 1)
+        if self.echo and not self.quiet:
+            self.out.write('\n', 'txt')
+        return j + 1
+
+    def exec_block(self, lines, i0, i1, top=False, ifecho=False):
         i = i0
         while i < i1:
             ln = lines[i]
             t = ln.text.strip()
+            if t == '':
+                if top and self.echo and not self.quiet:
+                    self.out.write(self._wrap_echo('. ' + ln.raw.strip()) if ln.raw.strip() else '. \n', 'cmd')
+                elif ifecho:
+                    self._echo_raw(lines, i, i + 1)
+                i += 1
+                continue
             if t == '}' or t.startswith('}') and t[1:].strip() == '':
+                if ifecho:
+                    self._echo_raw(lines, i, i + 1)
                 i += 1
                 continue
             if t.endswith('{'):
                 j = self.find_block_end(lines, i)
+                if top and re.match(r'^(if|else)\b', t) and not lines[j].text.strip()[1:].strip().startswith('else'):
+                    i = self._top_if(lines, i, j)
+                    continue
+                if ifecho:
+                    # nested block inside a top-level if: first line as typed, the rest numbered 2., 3., ...
+                    self._echo_raw(lines, i, i + 1)
+                    if self.echo and not self.quiet:
+                        self._echo_numbered(lines, i + 1, j + 1, 2)
+                    i = self.exec_compound(lines, i, j, False)
+                    continue
                 if top:
                     self.echo_block(lines, i, j)
                 i = self.exec_compound(lines, i, j, top)
+                if top and self.echo and not self.quiet:
+                    self.out.write('\n', 'txt')   # Stata leaves an empty line after a block, as after a command
                 continue
             pm = _PROG_RE.match(t)
             if pm:
@@ -760,11 +885,7 @@ class Interp:
                     raise StataError('program definition must end with "end"', 198)
                 if top and self.echo and not self.quiet:
                     self.echo_line(ln)
-                    k = 1
-                    for x in range(i + 1, j + 1):
-                        for r in lines[x].raw.split('\n'):
-                            self.out.write(f'{k:>3}. {r.rstrip()}\n', 'cmd')
-                            k += 1
+                    self._echo_numbered(lines, i + 1, j + 1, 1)
                 from .cmds_prog import define_program
                 name = pm.group(1)
                 if name in self.programs:
@@ -775,41 +896,68 @@ class Interp:
                 i = j + 1
                 continue
             if re.match(r'^mata\s*:?\s*$', t):
-                from .cmds_prog import MATA_MSG
-                if top:
+                # mata / mata: ... end -> reduced Mata interpreter (py/stata/mata.py), fed the raw lines
+                j = i + 1
+                while j < i1 and lines[j].text.strip() != 'end':
+                    j += 1
+                show = top and self.echo and not self.quiet
+                if show:
                     self.echo_line(ln)
-                raise StataError(MATA_MSG, 3000)
-            if re.match(r'^(input|inpu|inp)\s', t) and not re.search(r'\bend\s*$', t):
+                from .mata import run_block
+                run_block(self, [r for x in range(i + 1, j) for r in lines[x].raw.split('\n')],
+                          colon=t.endswith(':'), echo=show)
+                if show:
+                    self.out.write('\n', 'txt')
+                i = j + 1
+                continue
+            if re.match(r'^(input|inpu|inp)(\s|$)', t) and not re.search(r'\bend\s*$', t):
                 j = i + 1
                 while j < i1 and lines[j].text.strip() != 'end':
                     j += 1
                 if top:
                     self.echo_line(ln)
                     if self.echo and not self.quiet:
-                        for x in range(i + 1, min(j + 1, i1)):
-                            self.out.write(f'{x - i:>3}. {lines[x].text.strip()}\n', 'cmd')
+                        from .cmds_datamgmt import echo_input
+                        echo_input(self, self.expand((t.split(None, 1) + [''])[1]),
+                                   [lines[x].text.strip() for x in range(i + 1, min(j + 1, i1))])
                 from .cmds_data import do_input
-                do_input(self, self.expand(t.split(None, 1)[1]), [lines[x].text for x in range(i + 1, min(j, i1))])
+                do_input(self, self.expand((t.split(None, 1) + [''])[1]), [lines[x].text for x in range(i + 1, min(j, i1))])
                 if top and self.echo and not self.quiet:
                     self.out.write('\n', 'txt')
                 i = j + 1
                 continue
             if top:
                 self.echo_line(ln)
-            self.exec_line(ln.text)
+            elif ifecho:
+                self._echo_raw(lines, i, i + 1)
+            self.exec_line(ln.text if top else _collapse_ws(ln.text))
             if top and self.echo and not self.quiet:
                 self.out.write('\n', 'txt')
             i += 1
+
+    @staticmethod
+    def _is_comment_line(ln):
+        r = ln.raw.strip()
+        return ln.text.strip() == '' and (r.startswith('*') or r.startswith('//'))
+
+    def _echo_numbered(self, lines, a, b, k):
+        """Echo lines a..b-1 numbered from k (per logical line, indentation kept, /// continuations with "> ").
+        Stata shows the line right after a comment line with "." instead of a number."""
+        prev_c = False
+        for x in range(a, b):
+            if prev_c:
+                self.out.write(self._echo_logical(lines[x], '. ', strip_first=False), 'cmd')
+            else:
+                self.out.write(self._echo_logical(lines[x], f'{k:>3}. ', strip_first=False), 'cmd')
+                k += 1
+            prev_c = self._is_comment_line(lines[x])
+        return k
 
     def echo_block(self, lines, i, j):
         if not self.echo or self.quiet:
             return
         self.echo_line(lines[i])
-        k = 2
-        for x in range(i + 1, j + 1):
-            for r in lines[x].raw.split('\n'):
-                self.out.write(f'{k:>3}. {r.strip()}\n', 'cmd')
-                k += 1
+        self._echo_numbered(lines, i + 1, j + 1, 2)
 
     def exec_compound(self, lines, i, j, top):
         header = lines[i].text.strip()[:-1].strip()
@@ -984,7 +1132,20 @@ class Interp:
             raise StataError('invalid syntax', 198)
         from .syntax import parse_numlist
         rng = m.group(2).strip()
-        vals = parse_numlist(rng)
+        mm = re.match(r'^(-?[\d.]+)\s*\(\s*(-?[\d.]+)\s*\)\s*(-?[\d.]+)$', rng)
+        if mm:
+            # Stata adds the step repeatedly with no tolerance: forvalues v = 0(0.1)0.3 stops at .2
+            a0, st, b0 = float(mm.group(1)), float(mm.group(2)), float(mm.group(3))
+            if st == 0:
+                raise StataError('invalid numlist', 121)
+            vals, x = [], a0
+            while (st > 0 and x <= b0) or (st < 0 and x >= b0):
+                vals.append(x)
+                x += st
+                if len(vals) > 10000000:
+                    break
+        else:
+            vals = parse_numlist(rng)
         self.loop_depth += 1
         try:
             for v in vals:
@@ -996,6 +1157,7 @@ class Interp:
 
     # ---------------- single command
     def exec_line(self, text):
+        self.cmd_serial = getattr(self, 'cmd_serial', 0) + 1
         s = self.expand(text).strip()
         if not s:
             return
@@ -1117,12 +1279,46 @@ class Interp:
                 fn = COMMANDS[full]
         if fn is None:
             raise StataError(f'command {cmd} is unrecognized', 199)
+        if full in _TS_MATERIALIZE and _TSOP_TOKEN.search(rest) and self.data.ts:
+            return self._with_ts_vars(fn, full, rest, by)
         return fn(self, full, rest, by)
+
+    def _with_ts_vars(self, fn, full, rest, by):
+        """Descriptive commands accept time-series operators (correlate x L.x, summarize D.y): the operated
+        variables are made available under their Stata names for the duration of the command."""
+        from .syntax import parse_terms
+        d0 = self.data
+        d2 = d0.copy()
+        main = rest.split(',')[0]
+        for m in _TSOP_TOKEN.finditer(main):
+            tok = m.group(0)
+            for t in parse_terms([tok]):
+                for c in t:
+                    if not c.tsop:
+                        continue
+                    op, k = c.tsop
+                    var = d0.resolve(c.var)
+                    nm = f'{op}{"" if k == 1 else k}.{var}'
+                    if nm not in d2.cols:
+                        # bypass name validation: the operated variable keeps its Stata name (L.inf)
+                        d2.vars.append(nm)
+                        d2.cols[nm] = np.asarray(self.ts_op(E.Ctx(self, d0), op, k, var), dtype=float)
+                        d2.types[nm] = 'float' if d0.types.get(var) != 'double' else 'double'
+                        d2.formats[nm] = d0.formats.get(var, '%9.0g')
+        self.data = d2
+        try:
+            return fn(self, full, rest, by)
+        finally:
+            self.data = d0
 
     # ---------------- estimates
     def store_estimates(self, name, eststo=False, title=None):
         if self.est is None:
             raise StataError('last estimation results not found, nothing to store', 301)
+        bres = self.est.get('_bayes')
+        if bres is not None and not getattr(bres, 'saved', None):
+            raise StataError('you must save simulation results using bayes, saving() before using '
+                             'estimates store', 321)
         import copy as _c
         est = dict(self.est)
         est['e_scalars'] = dict(self.e.scalars)
@@ -1231,4 +1427,4 @@ def canon_coef(name):
 
 
 def load_commands():
-    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag, cmds_tsreg, cmds_tsuni, cmds_var, cmds_arima  # noqa: F401
+    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag, cmds_tsreg, cmds_tsuni, cmds_var, cmds_arima, cmds_dsge, cmds_bayes, funcs_extra, cmds_basicstats, cmds_datamgmt  # noqa: F401

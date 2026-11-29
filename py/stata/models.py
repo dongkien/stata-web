@@ -37,45 +37,40 @@ def _num_hess(grad, b, h=1e-5):
     return (H + H.T) / 2
 
 
+class _LLog(list):
+    """Log likelihood per iteration, with the note Stata prints after it ("(not concave)", ...)."""
+    notes = None
+
+
 def _newton(fun, b0, maxit=300):
-    """Maximise; fun(b) -> (ll, g, H). Returns b, ll, H, list of ll per iteration."""
-    b = np.array(b0, float)
-    ll, g, H = fun(b)
-    lls = [ll]
-    for _ in range(maxit):
-        try:
-            step = np.linalg.solve(H, g)
-        except np.linalg.LinAlgError:
-            step = np.linalg.lstsq(H, g, rcond=None)[0]
-        if not np.all(np.isfinite(step)):
-            raise StataError('convergence not achieved', 430)
-        s = 1.0
-        while True:
-            bn = b - s * step
-            lln, gn, Hn = fun(bn)
-            if np.isfinite(lln) and lln >= ll - 1e-12 * (1 + abs(ll)):
-                break
-            s /= 2
-            if s < 1e-12:
-                bn, lln, gn, Hn = b, ll, g, H
-                break
-        crit = abs(float(g @ step))  # scaled gradient g'H^-1 g
-        dll = abs(lln - ll)
-        b, ll, g, H = bn, lln, gn, Hn
-        lls.append(ll)
-        if (dll < 1e-11 * (1 + abs(ll)) and crit < 1e-5) or s < 1e-12:
-            break
-    return b, ll, H, lls
+    """Maximise; fun(b) -> (ll, g, H). Newton-Raphson with the step rules of Stata's ml/optimize()
+    (forward stepping, halving, convergence criteria: see mlstep.py). Returns b, ll, H and the
+    list of ll per iteration (with .notes)."""
+    from .mlstep import nr_maximize
+
+    def f2(b, todo):
+        r = fun(b)
+        if todo == 0:
+            return r[0] if np.isfinite(r[0]) else np.nan
+        return r
+    res = nr_maximize(f2, np.array(b0, float), maxiter=max(maxit, 16000))
+    lls = _LLog(l for l, _ in res['log'])
+    lls.notes = [nt for _, nt in res['log']]
+    return res['b'], res['ll'], res['H'], lls
 
 
-def _print_log(ip, lls, title=None, pseudo=False):
+def _print_log(ip, lls, title=None, pseudo=False, end=True):
     if title:
-        ip.txt(f'{title}\n\n')
-    word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
-    for i, l in enumerate(lls):
-        ip.txt(f'Iteration {i}:  {word} = ')
-        ip.res(f'{g_fmt(l, 10)}\n')
+        ip.txt(f'\n{title}\n')
     ip.txt('\n')
+    word = 'Log pseudolikelihood' if pseudo else 'Log likelihood'
+    notes = getattr(lls, 'notes', None) or []
+    for i, l in enumerate(lls):
+        ip.txt(f'{"Iteration " + str(i) + ":":<13} {word} = ')
+        ip.res(f'{g_fmt(l, 10):>10}')
+        ip.txt(f'{notes[i] if i < len(notes) else "  "}\n')
+    if end:
+        ip.txt('\n')
 
 
 def _vce_adjust(ip, p, d, mask, Vinv, S, n):
@@ -166,6 +161,55 @@ def _poisson_fit(X, y, off, b0=None):
     return _newton(fun, b0)
 
 
+def _poisson_ll(X, y, off, b):
+    xb = X @ b + (off if off is not None else 0.0)
+    with np.errstate(all='ignore'):
+        v = float(np.sum(-np.exp(xb) + y * xb - spc.gammaln(y + 1)))
+    return v if np.isfinite(v) else np.nan
+
+
+def _poisson_init(X, y, off, active=None, info=None):
+    """Starting values of Stata's poisson (Ipois in poisson.ado): b1 = OLS coefficients divided by
+    the mean of y; b1 with the constant shifted to fit the mean; one IRLS step b2; keep the best."""
+    k = X.shape[1]
+    ybar = float(y.mean())
+    ci = [j for j in range(k) if info is not None and info[active[j]].kind == 'cons']
+    if ybar <= 0:
+        return np.zeros(k)
+    offv = off if off is not None else 0.0
+    ynew = y - (off * ybar if off is not None else 0.0)
+    try:
+        b1 = np.linalg.lstsq(X, ynew, rcond=None)[0] / ybar
+    except np.linalg.LinAlgError:
+        return np.zeros(k)
+    xb = X @ b1
+    cands = [(b1, _poisson_ll(X, y, off, b1))]
+    c = 0.0
+    if ci:
+        with np.errstate(all='ignore'):
+            c = math.log(float(np.sum(y)) / float(np.sum(np.exp(xb + offv))))
+        if np.isfinite(c):
+            b1c = b1.copy()
+            b1c[ci[0]] += c
+            cands.append((b1c, _poisson_ll(X, y, off, b1c)))
+        else:
+            c = 0.0
+    try:
+        with np.errstate(all='ignore'):
+            w = np.exp(xb + offv + c)
+            z = y * np.exp(-(xb + offv + c)) - 1 + xb + c
+            sw = np.sqrt(w)
+            b2 = np.linalg.lstsq(X * sw[:, None], z * sw, rcond=None)[0]
+        cands.append((b2, _poisson_ll(X, y, off, b2)))
+    except (np.linalg.LinAlgError, ValueError):
+        pass
+    ok = [(bv, lv) for bv, lv in cands if lv == lv]
+    if not ok:
+        return np.zeros(k)
+    best = max(ok, key=lambda t: t[1])
+    return best[0].copy()
+
+
 @command('poisson')
 def cmd_poisson(ip, cmd, rest, by):
     p = parse_command(rest)
@@ -188,10 +232,7 @@ def cmd_poisson(ip, cmd, rest, by):
         _, ll0, _, _ = _poisson_fit(np.ones((n, 1)), yy, off)
     else:
         ll0 = np.nan
-    b0 = np.zeros(X.shape[1])
-    ci = [k for k, j in enumerate(active) if info[j].kind == 'cons']
-    if ci and ybar > 0:
-        b0[ci[0]] = math.log(ybar) - (off.mean() if off is not None else 0)
+    b0 = _poisson_init(X, yy, off, active, info)
     bb, ll, H, lls = _poisson_fit(X, yy, off, b0)
     Vinv = np.linalg.inv(-H)
     mu = np.exp(X @ bb + (off if off is not None else 0))
@@ -309,6 +350,58 @@ def _nb_fun(X, y, off):
     return fun, scores
 
 
+def _nb_lf(X, y, off):
+    """Negative binomial (mean dispersion) log likelihood with analytic derivatives, written as
+    Stata's nbreg_lf.ado: for ln(alpha) < -20 the Poisson likelihood is used, with zero
+    derivatives for ln(alpha). fun(theta) -> (ll, g, H); scores(theta) -> n x (k+1)."""
+    offv = off if off is not None else 0.0
+    k = X.shape[1]
+    lgy1 = spc.gammaln(y + 1)
+
+    def parts(theta):
+        b, la = theta[:k], float(theta[k])
+        xb = X @ b + offv
+        with np.errstate(all='ignore'):
+            mu = np.exp(xb)
+            if la < -20:
+                ll = float(np.sum(-lgy1 - mu + y * xb))
+                s1 = y - mu
+                s2 = np.zeros_like(y)
+                d11 = mu
+                d12 = np.zeros_like(y)
+                d22 = np.zeros_like(y)
+            else:
+                m = math.exp(-la)
+                a = math.exp(la)
+                ll = float(np.sum(spc.gammaln(m + y) - lgy1 - spc.gammaln(m) - m * np.log1p(np.exp(xb + la))
+                                  - y * np.log1p(np.exp(-xb - la))))
+                pp = 1 / (1 + np.exp(xb + la))
+                s1 = pp * (y - mu)
+                s2 = m * (spc.digamma(m) - spc.digamma(y + m) - np.log(pp)) + pp * (y - mu)
+                d11 = mu * pp * (a * pp * (y - mu) + 1)
+                d12 = a * mu * pp ** 2 * (y - mu)
+                d22 = (m * (spc.digamma(m) - spc.digamma(y + m) - np.log(pp)
+                            - m * (spc.polygamma(1, y + m) - spc.polygamma(1, m)))
+                       + mu * pp * (a * pp * (y - mu) - 1))
+        return ll, s1, s2, d11, d12, d22
+
+    def fun(theta):
+        ll, s1, s2, d11, d12, d22 = parts(theta)
+        if not np.isfinite(ll):
+            return -np.inf, None, None
+        g = np.concatenate([X.T @ s1, [s2.sum()]])
+        H = np.zeros((k + 1, k + 1))
+        H[:k, :k] = -(X.T @ (X * d11[:, None]))
+        H[:k, k] = H[k, :k] = -(X.T @ d12)
+        H[k, k] = -float(d22.sum())
+        return ll, g, H
+
+    def scores(theta):
+        _, s1, s2, *_ = parts(theta)
+        return np.column_stack([X * s1[:, None], s2])
+    return fun, scores
+
+
 @command('nbreg')
 def cmd_nbreg(ip, cmd, rest, by):
     p = parse_command(rest)
@@ -331,23 +424,39 @@ def cmd_nbreg(ip, cmd, rest, by):
     pseudo = parse_vce(p.opts)[0] != 'ols'
     # 1) Poisson
     ybar = yy.mean()
-    b0 = np.zeros(k)
     ci = [j for j, a in enumerate(active) if info[a].kind == 'cons']
-    if ci and ybar > 0:
-        b0[ci[0]] = math.log(ybar) - (off.mean() if off is not None else 0)
-    bp, llp, _, lls_p = _poisson_fit(X, yy, off, b0)
-    # 2) constant-only NB
+    # as nbreg.ado: 1) Poisson model (poisson's own starting values)
+    bp, llp, _, lls_p = _poisson_fit(X, yy, off, _poisson_init(X, yy, off, active, info))
+    # 2) constant-only model from (ln(mean), lnalpha = 0)
     if cons:
-        fun0, _ = _nb_fun(np.ones((n, 1)), yy, off)
-        th0 = np.array([math.log(ybar) - (off.mean() if off is not None else 0), 0.0])
-        th0, ll0, _, lls_0 = _newton(fun0, th0)
+        fun0, _ = _nb_lf(np.ones((n, 1)), yy, off)
+        if off is not None:
+            with np.errstate(all='ignore'):
+                c0 = math.log(float(np.sum(yy)) / float(np.sum(np.exp(off))))
+        else:
+            c0 = math.log(ybar) if ybar > 0 else 0.0
+        th0, ll0, _, lls_0 = _newton(fun0, np.array([c0 if np.isfinite(c0) else 0.0, 0.0]))
     else:
         ll0, lls_0, th0 = np.nan, [], np.array([0.0, 0.0])
-    # 3) full model
-    fun, scores = _nb_fun(X, yy, off)
-    th = np.concatenate([bp, [th0[-1]]])
+    # 3) full model from the Poisson estimates shifted so that mean(xb) matches the constant-only
+    #    model, with its ln(alpha) -- when that beats the constant-only fit; else from the latter
+    fun, scores = _nb_lf(X, yy, off)
+    if cons:
+        start = np.zeros(k + 1)
+        start[ci[0]], start[k] = th0[0], th0[1]
+        if k > 1:
+            bpa = bp.copy()
+            bpa[ci[0]] += th0[0] - float(np.mean(X @ bp))
+            cand = np.concatenate([bpa, [th0[1]]])
+            llc = fun(np.concatenate([bpa, [max(th0[1], -20.0)]]))[0]
+            if np.isfinite(llc) and llc > ll0:
+                start = cand
+        th = start
+    else:
+        th = np.concatenate([bp, [0.0]])
     th, ll, H, lls = _newton(fun, th)
-    Vinv = np.linalg.inv(-H)
+    from .mata import _invsym_np
+    Vinv = _invsym_np(-H)
     S = scores(th)
     Vall, vce, clv, G = _vce_adjust(ip, p, d, mask, Vinv, S, n)
     K = len(names)
@@ -363,10 +472,12 @@ def cmd_nbreg(ip, cmd, rest, by):
     lr = 2 * (ll - ll0)
     statlab, stat, pv = _header_stat(vce, kk, lr, b, V, slopes)
     r2p = 1 - ll / ll0 if cons else np.nan
-    lna, se_lna = th[-1], math.sqrt(max(Vall[-1, -1], 0))
+    lna, se_lna = th[-1], (math.sqrt(Vall[-1, -1]) if Vall[-1, -1] > 0 else np.nan)
     alpha = math.exp(lna)
     z = sps.norm.ppf(0.975)
-    chib = max(2 * (ll - llp), 0.0)
+    chib = 2 * (ll - llp)
+    if chib < 1e-7 * (abs(llp) + 1):      # ll equal to the Poisson one up to rounding
+        chib = 0.0
     pchib = 0.5 * sps.chi2.sf(chib, 1) if chib > 0 else 1.0
     est = {'nomargins': True, 'names': names, 'b': b, 'V': V, 'colinfo': info, 'df_r': None, 'depvar': yv, 'sample': mask,
            'cmd': 'nbreg', 'stat': 'z', 'vce': vce,
@@ -383,9 +494,9 @@ def cmd_nbreg(ip, cmd, rest, by):
 
     def replay(ip_, show_iter=False):
         if show_iter and not quiet_log:
-            _print_log(ip_, lls_p, 'Fitting Poisson model:', pseudo)
+            _print_log(ip_, lls_p, 'Fitting Poisson model:', pseudo, end=False)
             if cons:
-                _print_log(ip_, lls_0, 'Fitting constant-only model:', pseudo)
+                _print_log(ip_, lls_0, 'Fitting constant-only model:', pseudo, end=False)
             _print_log(ip_, lls, 'Fitting full model:', pseudo)
         else:
             ip_.txt('\n')
@@ -404,9 +515,9 @@ def cmd_nbreg(ip, cmd, rest, by):
             ip_.txt('Note: Estimates are transformed only in the first equation to incidence-rate ratios.\n')
             ip_.txt('Note: _cons estimates baseline incidence rate.\n')
         if vce == 'ols':
-            ip_.txt(f'LR test of alpha=0: chibar2(01) = ')
+            ip_.txt('LR test of alpha=0: chibar2(01) = ')
             ip_.res(f'{chib:.2f}')
-            ip_.txt(f'{"":<16}Prob >= chibar2 = ')
+            ip_.txt(' ' * max(1, 55 - 34 - len(f'{chib:.2f}')) + 'Prob >= chibar2 = ')
             ip_.res(f'{pchib:.3f}\n')
 
     def predict(ip_, kind, m_):
@@ -635,11 +746,47 @@ def cmd_ologit(ip, cmd, rest, by):
     def grad(theta):
         return parts(theta)[1].sum(axis=0)
 
+    if probit:
+        def fp(z):
+            return -z * sps.norm.pdf(z)
+    else:
+        def fp(z):
+            e = spc.expit(z)
+            return e * (1 - e) * (1 - 2 * e)
+
+    def hess(theta, S):
+        # analytic Hessian: sum_i [f'(a) da da' - f'(b) db db'] / P - s_i s_i'
+        b, c = theta[:k], theta[k:]
+        xb = X @ b
+        cu = np.concatenate([[-np.inf], c, [np.inf]])
+        a = cu[yi + 1] - xb
+        bl = cu[yi] - xb
+        fa_ok, fb_ok = np.isfinite(a), np.isfinite(bl)
+        Pa = np.where(fa_ok, F(np.where(fa_ok, a, 0)), np.where(a > 0, 1.0, 0.0))
+        Pb = np.where(fb_ok, F(np.where(fb_ok, bl, 0)), np.where(bl > 0, 1.0, 0.0))
+        P = np.maximum(Pa - Pb, 1e-300)
+        wa = np.where(fa_ok, fp(np.where(fa_ok, a, 0)), 0.0) / P
+        wb = np.where(fb_ok, fp(np.where(fb_ok, bl, 0)), 0.0) / P
+        K_ = k + J - 1
+        rows = np.arange(n)
+        Da = np.zeros((n, K_))
+        Db = np.zeros((n, K_))
+        Da[:, :k] = -X
+        Db[:, :k] = -X
+        up = yi < J - 1
+        Da[rows[up], k + yi[up]] = 1.0
+        lw = yi > 0
+        Db[rows[lw], k + yi[lw] - 1] = 1.0
+        Da[~fa_ok] = 0.0
+        Db[~fb_ok] = 0.0
+        H = Da.T @ (Da * wa[:, None]) - Db.T @ (Db * wb[:, None]) - S.T @ S
+        return (H + H.T) / 2
+
     def fun(theta):
         ll, S = parts(theta)
         if np.any(np.diff(theta[k:]) <= 0):
             return -np.inf, S.sum(axis=0), -np.eye(len(theta))
-        return ll, S.sum(axis=0), _num_hess(grad, theta)
+        return ll, S.sum(axis=0), hess(theta, S)
     cum = np.cumsum(np.bincount(yi, minlength=J))[:-1] / n
     finv = (lambda q: sps.norm.ppf(q)) if probit else (lambda q: spc.logit(q))
     th0 = np.concatenate([np.zeros(k), finv(cum)])
@@ -811,7 +958,14 @@ def cmd_mlogit(ip, cmd, rest, by):
                 H[c * k:(c + 1) * k, a * k:(a + 1) * k] = blk.T
         return ll, g, H
     ll0 = float(np.sum(cnt[cnt > 0] * np.log(cnt[cnt > 0] / n)))
-    th, ll, H, lls = _newton(fun, np.zeros((J - 1) * k))
+    # start, as mlogit.ado: the constant-only estimates (ln of outcome frequencies over the base)
+    th0 = np.zeros((J - 1) * k)
+    ci = [j for j, a in enumerate(active) if info0[a].kind == 'cons']
+    if cons and ci:
+        for m_, o in enumerate(others):
+            if cnt[o] > 0 and cnt[base] > 0:
+                th0[m_ * k + ci[0]] = math.log(cnt[o] / cnt[base])
+    th, ll, H, lls = _newton(fun, th0)
     if cons:
         lls[0] = ll0
     Vinv = np.linalg.inv(-H)

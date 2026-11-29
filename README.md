@@ -41,7 +41,7 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - Đợt nền tảng kinh tế lượng (28/11/2026), mỗi lệnh đối chiếu với Stata MP 19:
   - Lập trình và mô phỏng: `program define ... end` (rclass, eclass), `args`, `syntax`, `marksample`, `markout`,
     `gettoken`, `tokenize`, `return`/`ereturn` (scalar, local, matrix, post, display), `simulate`, `bootstrap`
-    (kể cả `cluster()`), `jackknife`, `statsby`, `estat bootstrap`; `mata` nay báo lỗi rõ thay vì bị bỏ qua.
+    (kể cả `cluster()`), `jackknife`, `statsby`, `estat bootstrap`.
   - Chẩn đoán hồi quy: `predict` sau `regress` với `stdp`, `stdf`, `leverage`, `cooksd`, `rstandard`, `rstudent`,
     `dfbeta()`; lệnh `dfbeta`; `avplot`, `avplots`, `lvr2plot`, `rvpplot`; `testnl`, `nlcom`, `lrtest`;
     `estat hettest` có `varlist`, `rhs`, `iid`, `fstat`.
@@ -69,6 +69,64 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
     `tsset` tự được nhận; bảng hệ số nhóm biến trễ theo kiểu Stata (`L1.`, `L2.`); `estat ic` có `ll(null)`.
   - Dữ liệu chuỗi thời gian của Stata: `wpi1`, `lutkepohl2`, `balance2`, `air2`, `friedman2`, `rdinc`.
   - Do-file minh họa `KTL_chuoi_thoi_gian`.
+- Đợt lệnh cơ bản bổ sung (28/11/2026), đối chiếu với Stata MP 19:
+  - Hàm ngày tháng `date()`, `mdy()`, `year()`, `month()`, `day()`, `dow()`, `quarter()`, `week()`, `mofd()`, `qofd()`,
+    `dofm()`, `dofq()`, `monthly()`, `quarterly()`; định dạng `%td` (kể cả `%tdDD/NN/CCYY`), `%tm`, `%tq`, `%th`, `%ty`;
+    `regexr()`, `regexs()`, `invnorm()`, `binomial()`, `Fden()`, `tden()`, `poisson()`...
+  - Quản lý dữ liệu: `joinby`, `cross`, `xpose`, `stack`, `separate`, `recast`, `move`, `aorder`, `mkspline`, `numlabel`,
+    `labelbook`, `char`, `infile`, `infix`, `input` khi đã có dữ liệu, `putexcel`, `xttab`, `xttrans`.
+  - Thống kê và đồ thị: `total`, `ratio`, `tabi`, `bitest`, `esize`, `sfrancia`, `stem`, `lv`, `cumul`, `ladder`, `gladder`,
+    `boxcox`, `lowess`, `graph pie`, `graph dot`, `dotplot`; sau hồi quy `predictnl`, `contrast`, `pwcompare`, `cnsreg`, `mvreg`.
+  - Sửa lỗi: `anova` sai Partial SS khi không cân bằng hoặc có ô trống; `logit`/`probit` báo lỗi khi có dự báo hoàn hảo;
+    `tabulate` hai chiều (nhãn biến, độ rộng cột, tách khối, thống kê chỉ khi có tùy chọn); `describe`; `xtset, clear`;
+    nhãn tương tác dài trong bảng hệ số; `forvalues` với bước thập phân; số trong macro 16 chữ số như Stata.
+  - Môi trường trình duyệt: `numpy.linalg.inv/solve/cholesky` của Pyodide trả NaN thay vì báo lỗi với ma trận suy biến;
+    engine bọc lại cho giống Python thường. `nnls` của scipy trong Pyodide không hội tụ ở bài toán trọng số synth;
+    trên trình duyệt engine dùng bộ giải tập hoạt động chính xác cho bài toán trọng số synth (Python thường vẫn dùng
+    nnls như bản đã đối chiếu Stata); do-file synth vốn treo trên trang nay chạy xong. Bộ chạy `tests/pyodide/runall.mjs`
+    chạy toàn bộ do-file mẫu trong Pyodide để so với Python thường.
+- Đợt DSGE (28/11/2026): `dsgenl` (trạng thái dừng, tuyến tính hóa log, giải Klein/QZ, kiểm Blanchard-Kahn,
+  `solve` hoặc ước lượng ML qua Kalman filter), `dsge` tuyến tính (`unobserved`, `state`, `E(F.x)`), `constraint`,
+  `estat steady/stable/policy/transition/covariance`, `irf` sau DSGE, dữ liệu `usmacro2`, `rates2`. Ba lab `dsgenl, solve`
+  khớp Stata MP 19 từng dòng; ước lượng `dsge` trên usmacro2 lệch ở chữ số thứ 6-7 do Hessian số của Stata chịu
+  nhiễu làm tròn. Do-file minh họa `KTL_dsge`.
+- Đợt mata rút gọn (28/11/2026): khối `mata` / `mata:` ... `end` và dòng `mata: lệnh`; gán, `for`, `while`,
+  `do...while`, `if/else`, toán tử ma trận và toán tử có dấu hai chấm, chỉ số `A[i,j]`, `A[|...|]`, số phức;
+  `printf`, `sprintf`; các hàm ma trận thường dùng (`J`, `I`, `rows`, `cols`, `colsum`, `luinv`, `invsym`, `cholesky`,
+  `lusolve`, `det`, `eigensystem`, `symeigensystem`, `geigensystem`...), `st_matrix`, `st_numscalar`, `st_local`,
+  `st_data`; đợt bổ sung thêm `function` (truyền tham chiếu), `st_store`/`st_addobs`/`st_addvar`/`st_view`, `cross`, `svd`,
+  `invvech`, `select`, các hàm phân phối, `optimize()` (d0/d1/d2, nr/bfgs/dfp, chép theo thuật toán của Stata).
+  Cách in lại lệnh và in ma trận theo đúng Stata. Sáu lab có mata của sách DSGE khớp Stata MP 19 trừ
+  dòng dùng số ngẫu nhiên. Cùng đợt: in lại khối `if/else` ở cấp ngoài cùng, ngắt dòng `display` dài ở cột 79,
+  `list, noobs clean`, các giá trị `c()` như Stata/MP 19, lệnh `about`; `matrix list` in như Stata 19 (chữ
+  symmetric và nửa dưới với ma trận đối xứng, dòng tên phương trình, một độ rộng cột, chia khối theo bề ngang).
+- Đợt Bayes (29/11/2026): tiền tố `bayes[, options]:` cho `dsge`, `dsgenl` và `regress`.
+  - Prior theo đúng tham số hóa của Stata: `uniform(a,b)`, `normal(m,phương sai)`, `lognormal()`, `beta(a,b)`,
+    `gamma(hình dạng, tỷ lệ)`, `igamma(hình dạng, tỷ lệ)`, `exponential()`, `chi2()`, `tdistribution()`, `cauchy()`,
+    `laplace()`, `pareto()`, `flat`, `jeffreys`; prior mặc định như Stata (độ lệch chuẩn cú sốc DSGE
+    `igamma(.01,.01)`, hệ số hồi quy `normal(0,10000)`, `{sigma2}` `igamma(.01,.01)`); tham số cấu trúc DSGE
+    bắt buộc có prior; giá trị đầu là trung bình prior như `_dsgebayes.ado`.
+  - Tùy chọn `mcmcsize()`, `burnin()`, `thinning()`, `rseed()`, `initial()`, `block()`, `saving()`, `clevel()`, `hpd`,
+    `dots`, `igammaprior()`, `normalprior()`, `adaptation()`, `scale()`, `covariance()`, `dryrun`, `nomodelsummary`.
+  - Thuật toán Metropolis-Hastings bước ngẫu nhiên thích nghi theo Methods and formulas của `bayesmh`: một khối
+    cho mọi tham số DSGE, hệ số hồi quy một khối và `{sigma2}` một khối; thích nghi mỗi 100 lần lặp, tỷ lệ chấp nhận
+    đích 0,44 (một tham số) và 0,234 (nhiều tham số), dừng khi mọi khối nằm trong sai số 0,01 của đích.
+  - Bảng kết quả, Model summary và các ghi chú như Stata 19; `e(mean)`, `e(sd)`, `e(mcse)`, `e(median)`, `e(cri)`,
+    `e(Cov)`, `e(ess)`, `e(init)`, `e(lml_lm)`, `e(dic)`, `e(arate)`...; tệp mô phỏng `saving()` cùng cấu trúc với Stata
+    (`eq0_p1`, `_frequency`, `_loglikelihood`, `_logposterior`).
+  - Hậu ước lượng: `bayesstats summary` (cả biểu thức `(ten: ...)`), `bayesstats ess`, `bayesstats ic`
+    (DIC, log hợp lý biên Laplace-Metropolis, hệ số Bayes), `bayestest interval`,
+    `bayesgraph diagnostics/trace/histogram/kdensity/ac/cusum`, `estimates store` (cần `saving()` như Stata).
+  - Đối chiếu Stata MP 19: hàm hợp lý DSGE, trung bình, độ lệch chuẩn, MCSE, trung vị, khoảng tin cậy (cả HPD), ESS,
+    log hợp lý biên và DIC tính trên chuỗi mô phỏng của chính Stata khớp Stata tới chữ số hiển thị; chuỗi của trang
+    khác chuỗi của Stata vì bộ sinh số ngẫu nhiên khác, nên kết quả Bayes chỉ gần Stata trong sai số Monte Carlo.
+  - Hàm hợp lý cho MCMC được viết lại cho nhanh (hệ số cấu trúc dạng mã biên dịch sẵn, khử các phương trình tĩnh
+    trước QZ, hiệp phương sai dừng với mẫu ngắn, bộ lọc Kalman chuyển sang dạng dừng rồi tính bằng tích chập):
+    15.000 lần lặp của lab Chương 10 sách DSGE mất khoảng 9 giây trên trình duyệt.
+  - Cùng đợt: `kdensity` có trọng số, `n()`, `generate()`, `at()`, `bwidth()`, `nograph` như Stata; `dsge` báo
+    "gaps not allowed" khi mẫu có khoảng trống như Stata (trước đây vẫn ước lượng); bảng kết quả của `merge` với
+    `nogenerate`; `ereturn list` cắt macro dài như Stata; `matrix list` với tên cột có ngoặc.
+  - Do-file minh họa `KTL_bayes_dsge`.
 - Nguồn dữ liệu mẫu bổ sung: `evaluation.dta` (HISP, Gertler và cộng sự, *Impact Evaluation in Practice*, World Bank);
   `card.csv` (Card 1995) và `kielmc.csv` (Kiel và McClain 1995) qua bộ dữ liệu của Wooldridge;
   `senate.csv` (Cattaneo, Frandsen và Titiunik 2015); `luong.dta`, `luongmei.dta` là dữ liệu tổng hợp của sách;
@@ -82,12 +140,15 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - Dữ liệu không rời khỏi máy người dùng.
 
 ## Giới hạn
-- Hỗ trợ khoảng 290 lệnh (gõ `help` trên trang để xem), không phải toàn bộ Stata; không chạy `mata`, `sem`;
-  DSGE (`dsge`, `dsgenl`) dự kiến ở đợt sau.
+- Hỗ trợ khoảng 290 lệnh (gõ `help` trên trang để xem), không phải toàn bộ Stata; không chạy `sem`. `mata` chỉ có bản rút gọn:
+  chưa có struct, class, con trỏ tổng quát, thư viện .mlib, `moptimize`.
 - Chưa có phần lớn lệnh panel mở rộng (`xtabond`, `xtlogit`, `xtgls`...); chuỗi thời gian chưa có `svar`, `egarch`,
   `tarch`, `tssmooth hwinters`.
 - `list` nhiều biến vượt độ rộng màn hình chưa chuyển sang dạng khối như Stata; `codebook` in khác bố cục Stata 19.
 - Bộ sinh số ngẫu nhiên khác Stata: dữ liệu mô phỏng bằng `rnormal`/`runiform` cho kết quả gần nhưng không trùng từng chữ số.
+- Bayes (`bayes:`): chỉ có `dsge`, `dsgenl`, `regress`, một chuỗi (`nchains()` khác 1 chưa có), chưa có Gibbs, `bayespredict`,
+  `bayesirf`, `bayesstats grubin/ppvalues`, `bayestest model`; kết quả chỉ gần Stata trong sai số Monte Carlo (tỷ lệ chấp nhận
+  và ESS cùng cỡ nhưng không trùng); `bayes: dsgenl` chậm trên trình duyệt vì phải tìm trạng thái dừng ở mỗi lần lặp.
 - `teffects psmatch`: sai số chuẩn theo Abadie–Imbens (2006), chưa hiệu chỉnh cho propensity score ước lượng (AI 2016).
 - `kmatch`: băng thông theo quy tắc pair-matching, sai số chuẩn coi trọng số là cố định.
 - `ppmlhdfe`: chưa hỗ trợ `d()`/`predict`; `margins` chưa hỗ trợ sau poisson, nbreg, tobit, ologit, mlogit.

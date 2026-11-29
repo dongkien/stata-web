@@ -7,7 +7,7 @@ import numpy as np
 
 from . import expr as E
 from .errors import StataError, ExitDo
-from .fmt import fmt_num, num_to_macro, display_num, g_fmt
+from .fmt import fmt_num, num_to_macro, display_num, g_fmt, comma_int
 from .interp import command, alias, Results
 from .syntax import split_top, unquote, find_top, parse_command, find_cq_end, parse_numlist
 
@@ -152,7 +152,7 @@ def _display_items(ip, s):
             cont = True
             i += 9 if rest.startswith('_continue') else 2
             continue
-        m = re.match(r'%-?\d*(?:\.\d+)?[fgecs]c?', rest)
+        m = re.match(r'%-?\d*t[cdmqhwy][^\s"]*', rest) or re.match(r'%-?\d*(?:\.\d+)?[fgecs]c?', rest)
         if m:
             fmt = m.group(0)
             i += m.end()
@@ -180,17 +180,38 @@ def _display_items(ip, s):
     return pieces, cont
 
 
+def _wrap_display(ip, pieces):
+    """Stata breaks a displayed line longer than linesize-1 and continues it with "> "."""
+    lim = max(int(ip.linesize) - 1, 20)
+    col = getattr(ip, '_disp_col', 0)
+    out = []
+    for st, t in pieces:
+        buf = []
+        for ch in t:
+            if ch == '\n':
+                col = 0
+            else:
+                if col >= lim:
+                    buf.append('\n> ')
+                    col = 2
+                col += 1
+            buf.append(ch)
+        out.append((st, ''.join(buf)))
+    ip._disp_col = col
+    return out
+
+
 @command('display')
 def cmd_display(ip, cmd, rest, by):
     pieces, cont = _display_items(ip, rest)
-    for st, t in pieces:
+    if not cont:
+        pieces = list(pieces) + [('txt', '\n')]
+    for st, t in _wrap_display(ip, pieces):
         if st == 'err':
             if not (ip.quiet and not ip.noisy):
                 ip.out.write(t, 'err')
         else:
             ip.write(t, st)
-    if not cont:
-        ip.write('\n')
 
 
 # ------------------------------------------------------------------ macros
@@ -248,7 +269,10 @@ def cmd_global(ip, cmd, rest, by):
 def cmd_tempfile(ip, cmd, rest, by):
     os.makedirs('/tmp/st_tmp', exist_ok=True)
     for nm in rest.split():
-        fn = f'/tmp/st_tmp/{ip.tempname("ST_")}.dta'
+        # Stata's tempfile names carry a numeric extension (St12345.000001), not .dta
+        n_ = getattr(ip, '_tempfile_n', 0) + 1
+        ip._tempfile_n = n_
+        fn = f'/tmp/St{os.getpid() % 100000}.{n_:06d}'
         if os.path.exists(fn):
             os.remove(fn)
         ip.locals[nm] = fn
@@ -293,10 +317,10 @@ def cmd_scalar(ip, cmd, rest, by):
 @command('matrix')
 def cmd_matrix(ip, cmd, rest, by):
     rest = rest.strip()
-    m = re.match(r'^list\s+(\S+)(.*)$', rest)
+    m = re.match(r'^(?:list|lis|li|l)\s+([^,\s]+)\s*(?:,(.*))?$', rest)
     if m:
         M = ip.get_matrix(m.group(1))
-        _list_matrix(ip, m.group(1), M)
+        _list_matrix(ip, m.group(1), M, m.group(2) or '')
         return
     m = re.match(r'^drop\s+(.*)$', rest)
     if m:
@@ -399,15 +423,67 @@ def _matrix_expr(ip, s):
     return E.Matrix(np.array([[float(v)]]))
 
 
-def _list_matrix(ip, name, M):
-    r, c = M.a.shape
-    ip.txt(f'\n{name}[{r},{c}]\n')
-    for j0 in range(0, c, 6):
-        cols = range(j0, min(c, j0 + 6))
-        ip.txt(' ' * 13 + ''.join(f'{M.colnames[j][:10]:>11}' for j in cols) + '\n')
+def _abbrev12(n):
+    return n if len(n) <= 12 else n[:10] + '~' + n[-1]
+
+
+def _list_matrix(ip, name, M, opts=''):
+    """matrix list as Stata 19 prints it: one width for all columns (widest value or name + 2),
+    equation names on their own line, lower triangle and "symmetric" for symmetric matrices,
+    column blocks that fit in the line width."""
+    from .syntax import Options
+    o = Options(opts)
+    fmt = o.get('format') or '%10.0g'
+    nonames, noheader = o.has('nonames'), o.has('noheader')
+    a = np.asarray(M.a, float)
+    r, c = a.shape
+    a0 = np.where(np.isnan(a), 0, a)
+    sym = r == c and r > 1 and np.array_equal(np.isnan(a), np.isnan(a.T)) \
+        and bool(np.all(np.abs(a0 - a0.T) <= 1e-12 * max(1.0, float(np.max(np.abs(a0))) if a0.size else 1.0)))
+    rn = list(M.rownames) if M.rownames else [f'r{i + 1}' for i in range(r)]
+    cn = list(M.colnames) if M.colnames else [f'c{j + 1}' for j in range(c)]
+    ceq = [x.split(':', 1)[0] if ':' in x else '' for x in cn]
+    cnm = [_abbrev12(x.split(':', 1)[1] if ':' in x else x) for x in cn]
+    special = any(re.search(r'[^A-Za-z0-9_~.]', x) for x in cnm) and any(',' in x for x in cnm)
+    cells = [[fmt_num(a[i, j], fmt).strip() for j in range(c)] for i in range(r)]
+    vals = [cells[i][j] for i in range(r) for j in range(c) if not sym or j <= i]
+    w = max([len(v) for v in vals] + ([] if nonames or special else [len(x) for x in cnm]) + [1])
+    if nonames:
+        W, lw = w + 2, 0
+    else:
+        W = w + 2
+        lw = max(len(_abbrev12(x)) for x in rn)
+    if not noheader:
+        ip.txt(f'\n{"symmetric " if sym else ""}{name}[{r},{c}]\n')
+    else:
+        ip.txt('\n')
+    per = max(1, (int(ip.linesize) - 2 - lw) // W)
+    for b0 in range(0, c, per):
+        cols = list(range(b0, min(c, b0 + per)))
+        if b0:
+            ip.txt('\n')
+        if not nonames:
+            if any(ceq):
+                ip.txt(' ' * (lw + 1) + ''.join(f'{(ceq[j] + ":") if ceq[j] else "":>{W}}' for j in cols).rstrip() + '\n')
+            if special:
+                # names that are not Stata names (cov(c,n)) are broken after a comma over two lines
+                top, bot = [], []
+                for j in cols:
+                    x = cnm[j]
+                    k = x.find(',')
+                    t, b_ = (x[:k + 1], x[k + 1:]) if k >= 0 and len(x) > 0 else ('', x)
+                    top.append(t)
+                    bot.append(b_)
+                ip.txt(' ' * (lw + 1) + ''.join(f'{t:>{W}}' for t in top) + '\n')
+                ip.txt(' ' * (lw + 1) + ''.join(f'{x:>{W}}' for x in bot) + '\n')
+            else:
+                # a name with parentheses (sd(e.z)) is printed one column further right, as Stata does
+                ip.txt(' ' * lw + ''.join(f'{cnm[j]:>{W + (1 if "(" in cnm[j] else 0)}}' for j in cols) + '\n')
         for i in range(r):
-            ip.txt(f'{M.rownames[i][:12]:>12} ')
-            ip.res(''.join(f'{fmt_num(M.a[i, j], "%10.0g"):>11}' for j in cols) + '\n')
+            if sym and i < cols[0]:
+                continue
+            ip.txt(f'{_abbrev12(rn[i]):>{lw}}' if lw else '')
+            ip.res(''.join(f'{cells[i][j]:>{W}}' for j in cols if not sym or j <= i) + '\n')
 
 
 @command('macro')
@@ -446,19 +522,15 @@ def cmd_ereturn(ip, cmd, rest, by):
 
 
 def _full_prec(v):
-    """Stata 17+ return list shows scalars with 16 significant digits (no leading zero)."""
+    """return list shows scalars like a macro expansion (%18.0g: 16 significant digits, no leading 0)."""
     try:
         v = float(v)
     except (TypeError, ValueError):
         return str(v)
     if v != v or v >= 8.988e307:
         return '.'
-    t = '%.16g' % v
-    if t.startswith('0.'):
-        t = t[1:]
-    elif t.startswith('-0.'):
-        t = '-' + t[2:]
-    return t
+    from .fmt import num_to_macro
+    return num_to_macro(v)
 
 
 def _list_results(ip, R, k):
@@ -472,13 +544,15 @@ def _list_results(ip, R, k):
         ip.txt('\nmacros:\n')
         for n, v in macros.items():
             ip.txt(f'{k + "(" + n + ")":>22} : ')
+            if isinstance(v, str) and len(v) > 51:
+                v = v[:49] + '..'           # Stata shows long macros cut to the line width
             ip.res(f'"{v}"\n')
     if R.matrices:
         ip.txt('\nmatrices:\n')
         for n, v in R.matrices.items():
             ip.txt(f'{k + "(" + n + ")":>22} :  ')
             ip.res(f'{v.a.shape[0]} x {v.a.shape[1]}\n')
-    if k == 'e' and ip.est is not None:
+    if k == 'e' and ip.est is not None and not ip.est.get('_no_sample_fn'):
         ip.txt('\nfunctions:\n')
         ip.txt(f'{"e(sample)":>22}\n')
 
@@ -493,7 +567,10 @@ def cmd_set(ip, cmd, rest, by):
     v = parts[1] if len(parts) > 1 else ''
     if k == 'obs':
         n = int(ip.eval_scalar(' '.join(parts[1:])))
+        old = ip.data.n
         ip.data.set_obs(n)
+        if n != old:
+            ip.txt(f'Number of observations (_N) was {comma_int(old)}, now {comma_int(n)}.\n')
     elif k == 'seed':
         try:
             ip.seed = int(float(v))
@@ -515,6 +592,8 @@ def cmd_noop(ip, cmd, rest, by):
         r = rest.strip()
         from .data import Data
         if r in ('', 'all', '*', '_all', 'results', 'matrix', 'mata', 'programs', 'ado', 'frames'):
+            if r in ('all', '*', '_all', 'mata'):
+                ip.__dict__.pop('mata_vars', None)    # Mata workspace (py/stata/mata.py)
             if r in ('', 'all', '*', '_all', 'frames'):
                 ip.data = Data()
             if r in ('all', '*', '_all', 'results'):
@@ -526,6 +605,8 @@ def cmd_noop(ip, cmd, rest, by):
                 if r != 'results':
                     ip.scalars.clear()
                     ip.matrices.clear()
+                    if getattr(ip, 'constraints', None):
+                        ip.constraints.clear()     # clear all drops constraints (cmds_dsge)
             if r == 'matrix':
                 ip.matrices.clear()
         return
@@ -971,14 +1052,18 @@ def cmd_type(ip, cmd, rest, by):
 
 
 HELP = {
-    'Dữ liệu': 'use, save, import excel/delimited, export excel/delimited, sysuse/webuse (auto, lifeexp, nlswork), bcuse (khoảng 60 bộ Wooldridge), merge, append, collapse, reshape*, describe, codebook, list, browse, count, misstable, xtset, tsset',
-    'Biến': 'generate, replace, egen, drop, keep, rename, order, sort, gsort, label, recode, encode, decode, destring, tostring, split, format, duplicates, expand, fillin, contract, tsfill, winsor2, egen concat/rowfirst/rowlast/rowmedian/anymatch/anycount',
-    'Mô tả': 'summarize [, detail], tabulate [, row col chi2], table [, statistic() nototals], tabstat, ttest, ttesti, sdtest, sdtesti, robvar, prtest, prtesti, ranksum, signrank, kwallis, swilk, sktest, mean, proportion, centile, inspect, correlate, pwcorr, spearman, ktau, anova, oneway, xtsum, xtdescribe, power onemean/twomeans',
-    'Đồ thị': 'histogram, kdensity, scatter, twoway (scatter/line/connected/lfit/qfit/lfitci/rcap/rarea/bar/function), graph box/bar/matrix/combine/export, coefplot, marginsplot, rvfplot, rvpplot, avplot, avplots, lvr2plot, pnorm, qnorm',
-    'Hồi quy': 'regress, predict (xb, residuals, stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta()), dfbeta, xtreg fe/re/be/mle, reghdfe, areg, logit, probit, qreg, sqreg, bsqreg, iqreg, rreg, test, testparm, testnl, lincom, nlcom, lrtest, margins [, dydx(*) at() atmeans], hausman, estat hettest [, rhs iid fstat]/imtest/ovtest/vif/ic',
+    'Dữ liệu': 'use, save, import excel/delimited, export excel/delimited, sysuse/webuse (auto, lifeexp, nlswork), bcuse (khoảng 60 bộ Wooldridge), infile, infix, input, merge, joinby, cross, append, collapse, reshape*, describe, codebook, list, browse, count, misstable, xtset, tsset, xpose, stack, separate, recast, mkspline, putexcel',
+    'Biến': 'generate, replace, egen, drop, keep, rename, order, move, aorder, char, numlabel, labelbook, sort, gsort, label, recode, encode, decode, destring, tostring, split, format, duplicates, expand, fillin, contract, tsfill, winsor2, egen concat/rowfirst/rowlast/rowmedian/anymatch/anycount',
+    'Mô tả': 'summarize [, detail], tabulate [, row col chi2], table [, statistic() nototals], tabstat, ttest, ttesti, sdtest, sdtesti, robvar, prtest, prtesti, ranksum, signrank, kwallis, swilk, sktest, mean, proportion, centile, inspect, total, ratio, tabi, bitest, esize, sfrancia, stem, lv, cumul, ladder, gladder, boxcox, lowess, correlate, pwcorr, spearman, ktau, anova, oneway, xtsum, xtdescribe, xttab, xttrans, power onemean/twomeans',
+    'Đồ thị': 'histogram, kdensity, scatter, twoway (scatter/line/connected/lfit/qfit/lfitci/rcap/rarea/bar/function), graph box/bar/matrix/combine/export, coefplot, marginsplot, rvfplot, rvpplot, avplot, avplots, lvr2plot, pnorm, qnorm, graph pie/dot, dotplot',
+    'Hồi quy': 'regress, predict (xb, residuals, stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta()), dfbeta, xtreg fe/re/be/mle, reghdfe, areg, logit, probit, qreg, sqreg, bsqreg, iqreg, rreg, test, testparm, testnl, lincom, nlcom, predictnl, contrast, pwcompare, lrtest, cnsreg, mvreg, margins [, dydx(*) at() atmeans], hausman, estat hettest [, rhs iid fstat]/imtest/ovtest/vif/ic',
+    'Hàm ngày tháng': 'date(), mdy(), year(), month(), day(), dow(), doy(), week(), quarter(), mofd(), qofd(), dofm(), dofq(), monthly(), quarterly(), tq(), tm(), td(), định dạng %td %tm %tq %ty',
+    'Hàm khác': 'substr(), strpos(), subinstr(), strtrim(), word(), regexm(), regexr(), regexs(), normal(), invnormal(), ttail(), chi2tail(), Ftail(), Fden(), binomial(), poisson(), cond(), inlist(), inrange()',
     'Biến rời rạc': 'poisson [, irr exposure() offset()], nbreg, ppmlhdfe (gravity, absorb()), tobit [, ll() ul()], ologit, oprobit, mlogit [, baseoutcome() rrr]',
     'IV': 'ivregress 2sls/liml/gmm [, first wmatrix() igmm], ivreg2, estat firststage/endogenous/overid, weakivtest',
     'Chuỗi thời gian': 'tsset, L./D./F./S. và L(1/4)., tq() tm() td(), estat dwatson/bgodfrey/durbinalt/archlm, newey, prais [, corc twostep], rolling, dfuller, pperron, dfgls, kpss, corrgram, ac, pac, wntestq, tsfilter hp/bk/cf/bw, tssmooth ma/exponential, arima, arch/garch, var, varsoc, vargranger, varlmar, varstable, varnorm, irf create/table/graph, fcast compute/graph, vecrank, vec',
+    'DSGE': 'dsge (tuyến tính), dsgenl (phi tuyến) [, solve from() constraint()], constraint, estat steady/stable/policy/transition/covariance, irf create/table/graph, bayes: dsge, bayes: dsgenl, bayes: regress, tùy chọn của bayes: prior() mcmcsize() burnin() thinning(), rseed() initial() block() saving(), clevel() hpd dots igammaprior() normalprior() adaptation(), bayesstats summary/ess/ic, bayesgraph diagnostics/trace/histogram/kdensity/ac/cusum, bayestest interval, Bayes: Metropolis-Hastings thích nghi như bayesmh, kết quả Bayes chỉ gần Stata (bộ sinh số ngẫu nhiên khác)',
+    'Mata (rút gọn)': 'mata ... end, mata: lệnh, mata clear/describe; gán, for, while, do-while, if/else, toán tử ma trận và :*, :/, chỉ số A[i,j], A[|...|]; printf, sprintf; J, I, rows, cols, length, sum, colsum, rowsum, mean, max, min, sort, det, trace, luinv, invsym, cholesky, lusolve, qrinv, eigensystem, symeigensystem, geigensystem, rnormal, runiform; function (tham số truyền tham chiếu, return), cross, quadcross, vech, invvech, svd, select, selectindex, uniqrows, normal, invnormal, ttail, chi2tail, Ftail...; optimize() (d0/d1/d2, nr/bfgs/dfp, optimize_result_*); st_matrix, st_numscalar, st_local, st_global, st_data, st_view, st_store, st_addobs, st_addvar, st_varindex, st_matrixcolstripe (chưa có struct, class, con trỏ tổng quát, moptimize)',
     'RDD': 'rdrobust, rdbwselect, rdplot, rddensity',
     'PSM': 'psmatch2, pstest, psgraph, teffects psmatch, kmatch',
     'DID': 'didregress, xtdidregress, estat ptrend/trendplots/granger, csdid* (+ csdid_estat, csdid_plot), sdid, bacondecomp, did_imputation*',
@@ -986,8 +1071,18 @@ HELP = {
     'RCT': 'ritest, ttest, regress',
     'Độ vững, ML': 'psacalc delta, sensemakr (R2yd.x, RV_q, RV_qa), ddml* (partial, learner reg)',
     'Bảng kết quả': 'eststo, esttab, estout, estpost, estimates store/restore/table, outreg2',
-    'Lập trình': 'program define ... end (rclass, eclass), args, syntax, marksample, gettoken, tokenize, return/ereturn (scalar, local, matrix, post), simulate, bootstrap, jackknife, statsby, estat bootstrap, drawnorm, set seed, local, global, scalar, matrix (+ - *), display, foreach, forvalues, while, continue, if/else, quietly, capture [noisily], by/bysort, preserve/restore, tempfile, postfile, file, do, log',
+    'Lập trình': 'program define ... end (rclass, eclass), args, syntax, marksample, gettoken, tokenize, return/ereturn (scalar, local, matrix, post), simulate, bootstrap, jackknife, statsby, estat bootstrap, drawnorm, set seed, local, global, scalar, matrix (+ - *), display, foreach, forvalues, while, continue, if/else, quietly, capture [noisily], by/bysort, preserve/restore, tempfile, postfile, file, do, log, about',
 }
+
+
+@command('about')
+def cmd_about(ip, cmd, rest, by):
+    """Stata prints its edition, platform, memory and licence. Stata Web reports itself instead."""
+    import sys
+    plat = 'WebAssembly (Pyodide, in the browser)' if sys.platform == 'emscripten' else f'Python {sys.version.split()[0]}'
+    ip.txt('\nStata Web, emulating Stata/MP 19.0 syntax, for ' + plat + '\n')
+    ip.txt('Based on stata-web by Bui Duc Thinh; developed for teaching by TS. Do Ngoc Kien, FTU\n')
+    ip.txt('Not a StataCorp product; no Stata licence is used. Non-commercial.\n')
 
 
 @command('help')

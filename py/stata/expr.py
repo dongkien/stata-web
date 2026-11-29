@@ -322,7 +322,10 @@ def _date_sub(s):
 def parse(s):
     s = _date_sub(s)
     s = _coef_sub(s)
-    s = _TS_RE.sub(lambda m: f'__ts_{m.group(1)}{m.group(2) or "1"}__{m.group(3)}', s)
+    # time-series operators become internal names, but not inside "string" literals ("y:cov(y,L.y)")
+    parts = re.split(r'("[^"]*")', s)
+    s = ''.join(p if p.startswith('"') else
+                _TS_RE.sub(lambda m: f'__ts_{m.group(1)}{m.group(2) or "1"}__{m.group(3)}', p) for p in parts)
     return Parser(s).parse_full()
 
 
@@ -681,14 +684,33 @@ def _eval_call(node, ctx):
     ip = ctx.ip
     if node.raw is not None:
         return ip.get_return(f, node.raw)
-    if f in ('rowsof', 'colsof', 'el') and node.args and isinstance(node.args[0], Name):
+    if f in ('rowsof', 'colsof', 'el', 'colnumb', 'rownumb') and node.args and isinstance(node.args[0], Name):
         M = ip.get_matrix(node.args[0].n)
         if f == 'rowsof':
             return float(M.a.shape[0])
         if f == 'colsof':
             return float(M.a.shape[1])
-        i = int(evaluate(node.args[1], ctx))
-        j = int(evaluate(node.args[2], ctx))
+        if f in ('colnumb', 'rownumb'):
+            # first row/column with this name ("eq:name", "eq:" for an equation, or a bare name)
+            s = evaluate(node.args[1], ctx)
+            s = str(s).strip()
+            nm = list((M.colnames if f == 'colnumb' else M.rownames) or [])
+            if not nm:
+                nm = [('c' if f == 'colnumb' else 'r') + str(k + 1) for k in range(M.a.shape[1 if f == 'colnumb' else 0])]
+            for k, x in enumerate(nm):
+                if s.endswith(':') and x.startswith(s):
+                    return float(k + 1)
+                if x == s or (':' not in s and ':' in x and x.split(':', 1)[1] == s) \
+                        or (':' in s and s.startswith('_:') and x == s[2:]):
+                    return float(k + 1)
+            return MISS
+        i = evaluate(node.args[1], ctx)
+        j = evaluate(node.args[2], ctx)
+        if not (np.isfinite(i) and np.isfinite(j)):
+            return MISS
+        i, j = int(i), int(j)
+        if not (1 <= i <= M.a.shape[0] and 1 <= j <= M.a.shape[1]):
+            return MISS
         return float(M.a[i - 1, j - 1])
     args = [evaluate(a, ctx) for a in node.args]
     n = _rng_n(ctx)

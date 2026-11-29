@@ -117,6 +117,10 @@ def detect_omitted(Xall, info, cons=True, Xcheck=None):
     order = list(range(k))
     if cons:
         order = [k - 1] + list(range(k - 1))
+    for j in range(k):
+        # factor levels / cells with no observation in the sample: Stata labels them "(empty)"
+        if info[j].kind == 'factor' and Xc.shape[0] and not np.any(Xc[:, j]):
+            info[j].empty = True
     cand = [j for j in order if not info[j].base]
     sub = Xc[:, cand]
     om = mark_collinear(sub, None)
@@ -181,7 +185,7 @@ def cmd_regress(ip, cmd, rest, by):
         if ip.est and ip.est.get('cmd') == 'regress':
             ip.est['replay'](ip)
             return
-        raise StataError('varlist required', 100)
+        raise StataError('last estimates not found', 301)
     nocons = p.opts.has('noconstant', 4)
     yv, y, cols, mask, w, wtype = prepare_linear(ip, p, d, toks[1:], toks[0])
     vce, clv = parse_vce(p.opts)
@@ -455,7 +459,7 @@ def _regress_impl(ip, rest, extra):
         if ip.est and ip.est.get('replay'):
             ip.est['replay'](ip)
             return
-        raise StataError('varlist required', 100)
+        raise StataError('last estimates not found', 301)
     nocons = p.opts.has('noconstant', 4)
     yv, y, cols, mask, w, wtype = prepare_linear(ip, p, d, toks[1:], toks[0], extra_mask=extra)
     vce, clv = parse_vce(p.opts)
@@ -1173,17 +1177,61 @@ def cmd_ivregress(ip, cmd, rest, by):
 
     def replay(ip_):
         ip_.txt('\n')
-        right = [('Number of obs', comma_int(n)),
-                 (f'Wald chi2({dfm})' if not small else f'F({dfm}, {dft})', f'{stat:.2f}'),
-                 ('Prob > chi2' if not small else 'Prob > F', f'{pv:.4f}'),
-                 ('R-squared', f'{r2:.4f}' if r2 > 0 else '.'),
-                 ('Root MSE', g_fmt(rmse, 7))]
-        if True:   # Stata 19 layout for 2sls, liml and gmm
-            left = [f'Instrumental-variables {method.upper()} regression', '', '', '',
-                    f'GMM weight matrix: {gmm_w}' if gmm_w else '']
-            for i_, (k_, v_) in enumerate(right):
-                ip_.txt(f'{left[i_]:<50}{k_:<15} = ')
-                ip_.res(f'{v_:>10}\n')
+        title_ = f'Instrumental-variables {method.upper()} regression'
+        has_r2 = r2 >= 0 and not iv.nocons
+        k_m = len(slopes)
+        df_res = n - k
+        adj = 1 - (1 - r2) * ((n - 1) if not iv.nocons else n) / df_res if has_r2 and df_res > 0 else np.nan
+        flab = f'F({dfm:3.0f},{dft:6.0f})' if small else ''
+        if small and iv.vce == 'ols' and method != 'gmm':
+            # Stata prints the analysis-of-variance table of regress (old layout) here
+            mss = tss - rss
+            dfm_ = k_m if not iv.nocons else len(active)
+            dft_ = (n - 1) if not iv.nocons else n
+
+            def num(x):
+                return f'{g_fmt(x, 11):>11}'
+            rows = [('      Source |       SS       df       MS   ', ('Number of obs', comma_int(n))),
+                    ('-------------+------------------------------', (flab, f'{stat:.2f}')),
+                    (f'       Model | {num(mss)} {dfm_:>5} {num(mss / dfm_ if dfm_ else np.nan)}',
+                     ('Prob > F', f'{pv:.4f}')),
+                    (f'    Residual | {num(rss)} {df_res:>5} {num(rss / df_res)}',
+                     ('R-squared', f'{r2:.4f}') if has_r2 else ('Root MSE', g_fmt(rmse, 7))),
+                    ('-------------+------------------------------',
+                     ('Adj R-squared', f'{adj:.4f}') if has_r2 else None),
+                    (f'       Total | {num(tss)} {dft_:>5} {num(tss / dft_)}',
+                     ('Root MSE', g_fmt(rmse, 7)) if has_r2 else None)]
+            ip_.txt(f'\n{title_}\n\n')
+            for lft, rt in rows:
+                if rt is None:
+                    ip_.txt(f'{lft}\n')
+                else:
+                    ip_.txt(f'{lft}      {rt[0]:<15} = ')
+                    ip_.res(f'{rt[1]:>10}\n')
+        else:   # Stata 19 layout for 2sls, liml and gmm
+            right = [('Number of obs', comma_int(n)),
+                     (f'Wald chi2({dfm})' if not small else flab, f'{stat:.2f}'),
+                     ('Prob > chi2' if not small else 'Prob > F', f'{pv:.4f}')]
+            if has_r2:
+                right.append(('R-squared', f'{r2:.4f}'))
+                if small:
+                    right.append(('Adj R-squared', f'{adj:.4f}'))
+            right.append(('Root MSE', g_fmt(rmse, 7)))
+            if small and not has_r2:
+                right.append(None)       # Stata keeps an empty row for the missing R-squared lines
+            left = [title_]
+            if gmm_w:
+                # beside Root MSE, or after the empty row kept for a missing R-squared
+                gi = max(4, len(right) - 1) if right[-1] is not None else len(right)
+                left += [''] * (gi - len(left)) + [f'GMM weight matrix: {gmm_w}']
+            for i_ in range(max(len(left), len(right))):
+                lft = left[i_] if i_ < len(left) else ''
+                rt = right[i_] if i_ < len(right) else None
+                if rt is None:
+                    ip_.txt(f'{lft}\n')
+                else:
+                    ip_.txt(f'{lft:<50}{rt[0]:<15} = ')
+                    ip_.res(f'{rt[1]:>10}\n')
         ip_.txt('\n')
         if G:
             msg = f'(Std. err. adjusted for {comma_int(G)} clusters in {iv.clv})'
@@ -1811,6 +1859,74 @@ def cmd_weakivtest(ip, cmd, rest, by):
 
 
 # ================================================================ logit / probit
+def _fv_canon(name):
+    return '#'.join(re.sub(r'^(\d+(?:\.\d+)?)[bno]+\.', r'\1.', q) for q in re.sub(r'^o\.', '', name).split('#'))
+
+
+def _binary_perfect(ip, Xall, yy, mask, info):
+    """Stata's check for perfect prediction by single regressors before logit/probit."""
+    notes = []
+    dropped = set()
+    keep = np.ones(len(yy), dtype=bool)
+    for j, c in enumerate(info):
+        if c.kind == 'cons':
+            continue
+        x = Xall[keep, j]
+        yk = yy[keep]
+        if not x.size:
+            break
+        nz = x != 0
+        if c.kind == 'factor' or np.all((x == 0) | (x == 1)):
+            if not nz.any() or nz.all():
+                continue
+            out1 = yk[nz]
+            out0 = yk[~nz]
+            if out1.min() == out1.max():
+                if out0.min() == out0.max() and out0[0] != out1[0]:
+                    ip.txt('\n')
+                    nm = _fv_canon(c.name)
+                    raise StataError(f'outcome = {nm} {">" if out1[0] == 1 else "<="} 0 predicts data perfectly', 2000)
+                nm = _fv_canon(c.name)
+                what = 'success' if out1[0] == 1 else 'failure'
+                notes.append(f'note: {nm} != 0 predicts {what} perfectly;\n'
+                             f'      {nm} omitted and {comma_int(int(nz.sum()))} obs not used.\n\n')
+                dropped.add(j)
+                idx = np.flatnonzero(keep)
+                keep[idx[nz]] = False
+        else:
+            x0, x1 = x[yk == 0], x[yk == 1]
+            if x0.size and x1.size:
+                nm = _fv_canon(c.name)
+                if x0.max() < x1.min():
+                    ip.txt('\n')
+                    raise StataError(f'outcome = {nm} > {g_fmt(x0.max(), 9).strip()} predicts data perfectly', 2000)
+                if x1.max() < x0.min():
+                    ip.txt('\n')
+                    raise StataError(f'outcome = {nm} < {g_fmt(x0.min(), 9).strip()} predicts data perfectly', 2000)
+    if keep.all():
+        return Xall, yy, mask, notes, dropped, None
+    new_mask = mask.copy()
+    new_mask[np.flatnonzero(mask)[~keep]] = False
+    # cells that were empty before any observation was dropped are reported as such afterwards
+    empty0 = {j for j, c in enumerate(info) if c.kind == 'factor' and not np.any(Xall[:, j])}
+    return Xall[keep], yy[keep], new_mask, notes, dropped, empty0
+
+
+def _fv_omit_notes(info, dropped, empty0):
+    """'identifies no observations' and 'omitted because of collinearity' notes, in column order."""
+    out = []
+    for j, c in enumerate(info):
+        if c.kind == 'cons' or j in dropped:
+            continue
+        nm = _fv_canon(c.name)
+        if c.kind == 'factor' and c.empty:
+            if empty0 is None or j in empty0:
+                out.append(f'note: {nm} identifies no observations in the sample.\n')
+        elif c.omitted and not c.base:
+            out.append(f'note: {nm} omitted because of collinearity.\n')
+    return out
+
+
 @command('logit', 'probit', 'logistic')
 def cmd_logit(ip, cmd, rest, by):
     p = parse_command(rest)
@@ -1819,9 +1935,20 @@ def cmd_logit(ip, cmd, rest, by):
     yv, y, cols, mask, w, wtype = prepare_linear(ip, p, d, toks[1:], toks[0])
     yy = (y[mask] != 0).astype(float)
     Xall, names, info = assemble(cols, mask, cons=not p.opts.has('noconstant', 4))
+    # perfect prediction (as Stata's logit/probit): a 0/1 regressor whose nonzero values all have the
+    # same outcome is dropped with its observations; a regressor that separates the outcome
+    # completely stops the command
+    if not p.opts.has('asis'):
+        Xall, yy, mask, fv_notes, dropped_, empty0_ = _binary_perfect(ip, Xall, yy, mask, info)
+    else:
+        fv_notes, dropped_, empty0_ = [], set(), None
     active = detect_omitted(Xall, info, cons=True)
+    fv_notes += _fv_omit_notes(info, dropped_, empty0_)
     X = Xall[:, active]
     n = len(yy)
+    if n == 0 or yy.min() == yy.max():
+        raise StataError('outcome does not vary; remember:\n                                  0 = negative outcome,\n'
+                         '        all other nonmissing values = positive outcome', 2000)
     probit = cmd == 'probit'
 
     def ll_grad_hess(bb):
@@ -1848,23 +1975,13 @@ def cmd_logit(ip, cmd, rest, by):
         ci = [k for k, j in enumerate(active) if info[j].kind == 'cons']
         if ci:
             bb[ci[0]] = math.log(pbar / (1 - pbar)) if not probit else sps.norm.ppf(pbar)
-    log_lines = [f'Iteration 0:  Log likelihood = {ll0:>10.0f}'.replace(f'{ll0:>10.0f}', g_fmt(ll0, 10))]
-    log_lines = [ll0]
-    ll = ll0
-    for it in range(100):
-        ll_new, g, H = ll_grad_hess(bb)
-        step = np.linalg.solve(H, g)
-        bnew = bb - step
-        ll_try, _, _ = ll_grad_hess(bnew)
-        s = 1.0
-        while ll_try < ll_new - 1e-10 and s > 1e-6:
-            s /= 2
-            bnew = bb - s * step
-            ll_try, _, _ = ll_grad_hess(bnew)
-        bb = bnew
-        log_lines.append(ll_try)
-        if abs(ll_try - ll_new) < 1e-10 and np.max(np.abs(step)) < 1e-8:
-            break
+    # ml (as logit.ado/probit.ado call it): start at the constant-only estimate, Newton-Raphson
+    # with the step rules of Stata's optimize(); iteration 0 is the constant-only log likelihood
+    from .mlstep import nr_maximize
+    res = nr_maximize(lambda b_, todo: ll_grad_hess(b_)[0] if todo == 0 else ll_grad_hess(b_), bb,
+                      maxiter=int(p.opts.get('iterate') or 16000))
+    bb = res['b']
+    log_lines = res['log']
     ll, g, H = ll_grad_hess(bb)
     Vact = np.linalg.inv(-H)
     vce, clv = parse_vce(p.opts)
@@ -1889,31 +2006,64 @@ def cmd_logit(ip, cmd, rest, by):
     lr = 2 * (ll - ll0)
     k = len(slopes)
     r2p = 1 - ll / ll0 if ll0 != 0 else np.nan
-    if vce != 'ols':
+    nocons = p.opts.has('noconstant', 4)
+    if vce != 'ols' or nocons:
+        # noconstant: no constant-only model, so Stata reports a Wald test and no pseudo R2
         stat, _, pv = wald_test(b, V, slopes)
         statlab = f'Wald chi2({k})'
     else:
         stat, pv = lr, sps.chi2.sf(lr, k)
         statlab = f'LR chi2({k})'
     title = 'Logistic regression' if not probit else 'Probit regression'
+    # observations whose outcome is completely determined (|xb| > 18 for logit, > 6 for probit,
+    # as Stata counts them in e(N_cdf), e(N_cds))
+    xb_fit = X @ bb
+    lim = 6.0 if probit else 18.0
+    n_cdf = int(np.sum((xb_fit < -lim) & (yy == 0)))
+    n_cds = int(np.sum((xb_fit > lim) & (yy == 1)))
     est = {'names': names, 'b': b, 'V': V, 'colinfo': info, 'df_r': None, 'depvar': yv, 'sample': mask,
            'cmd': cmd if cmd != 'logistic' else 'logit', 'stat': 'z', 'vce': vce,
-           'scalars': {'N': n, 'll': ll, 'll_0': ll0, 'chi2': stat, 'r2_p': r2p, 'df_m': k, 'p': pv},
+           'scalars': {'N': n, 'll': ll, 'll_0': ll0, 'chi2': stat, 'r2_p': r2p, 'df_m': k, 'p': pv,
+                       'N_cdf': n_cdf, 'N_cds': n_cds},
            'macros': {'cmd': cmd, 'depvar': yv, 'title': title, 'vce': vce}}
-    nolog = p.opts.has('nolog') or ip.quiet
+    if nocons:
+        for key in ('ll_0', 'r2_p'):
+            est['scalars'].pop(key, None)
+    nolog = p.opts.has('nolog') or (ip.quiet and not ip.noisy) or cmd == 'logistic'
+    eform = cmd == 'logistic' or (cmd == 'logit' and p.opts.has('or'))
+    llword = 'Log pseudolikelihood' if vce != 'ols' else 'Log likelihood'
 
     def replay(ip_, show_iter=False):
+        if show_iter and fv_notes:
+            # logistic prints its notes without the leading blank line
+            ip_.txt(('' if cmd == 'logistic' else '\n') + ''.join(fv_notes))
         if show_iter and not nolog:
-            ip_.txt('\n')
-            for i, l in enumerate(log_lines):
-                ip_.txt(f'Iteration {i}:  Log likelihood = ')
-                ip_.res(f'{g_fmt(l, 10)}\n')
+            if not fv_notes:
+                ip_.txt('\n')
+            for i, (l, note) in enumerate(log_lines):
+                ip_.txt(f'{"Iteration " + str(i) + ":":<13} {llword} = ')
+                ip_.res(f'{g_fmt(l, 10):>10}')
+                ip_.txt(f'{note}\n')
         ip_.txt('\n')
-        right_lines_compact(ip_, [title, '', '', f'Log likelihood = {g_fmt(ll, 10)}'],
-                    [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
-                     ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
+        if nocons:
+            right_lines_compact(ip_, [title, '', f'{llword} = {g_fmt(ll, 10)}'],
+                                [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
+                                 ('Prob > chi2', f'{pv:.4f}')])
+        else:
+            right_lines_compact(ip_, [title, '', '', f'{llword} = {g_fmt(ll, 10)}'],
+                                [('Number of obs', comma_int(n)), (statlab, f'{stat:.2f}'),
+                                 ('Prob > chi2', f'{pv:.4f}'), ('Pseudo R2', f'{r2p:.4f}')])
         ip_.txt('\n')
-        coef_table(ip_, est, 'z', robust='Robust' if vce != 'ols' else None)
+        if eform:
+            coef_table(ip_, est, 'z', robust='Robust' if vce != 'ols' else None, eform=True,
+                       colhead='Odds ratio' + ('   std. err.' if vce != 'ols' else '   Std. err.'))
+            if '_cons' in est['names']:
+                ip_.txt('Note: _cons estimates baseline odds.\n')
+        else:
+            coef_table(ip_, est, 'z', robust='Robust' if vce != 'ols' else None)
+        if n_cdf + n_cds > 0:
+            ip_.txt(f'Note: {n_cdf} failure{"" if n_cdf == 1 else "s"} and {n_cds} '
+                    f'success{"" if n_cds == 1 else "es"} completely determined.\n')
 
     def predict(ip_, kind, m_):
         xb = _predict_linear(ip_, est, 'xb')
@@ -2459,7 +2609,7 @@ def cmd_vif(ip, cmd, rest, by):
         r2 = 1 - float(r @ r) / float(np.sum((X[:, k] - X[:, k].mean()) ** 2))
         v = 1 / (1 - r2)
         rows.append((f.names[j], v))
-    rows.sort(key=lambda t: -t[1])
+    rows.sort(key=lambda t: -round(t[1], 9))   # ties (same VIF up to rounding) keep regressor order
     ip.txt('\n    Variable |       VIF       1/VIF  \n-------------+----------------------\n')
     for nm, v in rows:
         ip.txt(f'{abbrev(nm):>12} |')

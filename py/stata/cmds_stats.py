@@ -8,7 +8,7 @@ from scipy import stats as sps
 from . import expr as E
 from .cmds_data import _stata_pctile, _valtxt
 from .errors import StataError
-from .fmt import fmt_num, comma_int, abbrev, g_fmt
+from .fmt import fmt_num, comma_int, abbrev, g_fmt, num_to_macro
 from .interp import command, alias
 from .syntax import parse_command, split_top, unquote
 
@@ -27,7 +27,7 @@ def by_loop(ip, by, fn):
         sel = gid == g
         first = np.flatnonzero(sel)[0]
         hdr = ', '.join(f'{v} = {_valtxt(d, v, d.cols[v][first])}' for v in by)
-        ip.txt('\n' + '-' * 79 + f'\n-> {hdr}\n')
+        ip.txt('\n' + '-' * (ip.linesize or 80) + f'\n-> {hdr}\n')
         fn(sel)
 
 
@@ -195,122 +195,397 @@ def _lab(d, v, val, nolabel=False):
     return t if t is not None else g_fmt(val)
 
 
+def _blen(t):
+    """Length in bytes (UTF-8): Stata measures label widths in bytes."""
+    return len(t.encode('utf-8'))
+
+
+def _tab_wrap(text, width):
+    """Wrap a variable label the way tabulate does: greedy by words measured in bytes, long words cut."""
+    width = max(1, width)
+    lines, cur = [], ''
+    for w in text.split():
+        while True:
+            if not cur:
+                if _blen(w) <= width:
+                    cur = w
+                    break
+                k = len(w)
+                while k > 1 and _blen(w[:k]) > width:
+                    k -= 1
+                lines.append(w[:k])
+                w = w[k:]
+                continue
+            if _blen(cur) + 1 + _blen(w) <= width:
+                cur += ' ' + w
+                break
+            lines.append(cur)
+            cur = ''
+    if cur or not lines:
+        lines.append(cur)
+    return lines
+
+
+def _tab_weights(ip, p, d):
+    w = _weights(ip, p, d)
+    return np.ones(d.n) if w is None else np.where(np.isnan(w), 0.0, w)
+
+
+def _numtxt(d, v, val):
+    """A numeric value as tabulate shows it: in the variable's display format (headroom 2.0)."""
+    f = d.formats.get(v, '%9.0g')
+    if re.search(r'gc?$', f) or 's' in f:
+        return g_fmt(val, 9)
+    try:
+        t = fmt_num(val, f).strip()
+    except Exception:  # noqa: BLE001
+        t = ''
+    return t or g_fmt(val, 9)
+
+
+def _row_text(d, v, val, nolab, width, strcut):
+    """Text of a row value in a stub of `width' (strings longer than strcut get '..')."""
+    if d.isstr(v):
+        s = str(val)
+        return s if len(s) <= strcut else s[:strcut - 2] + '..'
+    if isinstance(val, float) and np.isnan(val):
+        return '.'
+    t = None if nolab else d.value_text(v, val)
+    if t is not None:
+        return t[:width]
+    return _numtxt(d, v, val)
+
+
+def _col_text(d, v, val, nolab):
+    if d.isstr(v):
+        s = str(val)
+        return s if len(s) <= 9 else s[:7] + '..'
+    if isinstance(val, float) and np.isnan(val):
+        return '.'
+    t = None if nolab else d.value_text(v, val)
+    if t is not None:
+        return t[:9]
+    return _numtxt(d, v, val)
+
+
+def _stub_width(d, v, levels, nolab, lo, hi, plus, nbytes=False):
+    """Width of the row-label column: strings use their storage width, labels their length."""
+    if d.isstr(v):
+        t = d.types[v]
+        try:
+            w = int(t[3:])
+        except ValueError:
+            w = max([len(str(x)) for x in levels] + [1])
+        return min(hi, max(lo, w))
+    if nolab or not d.vallab.get(v):
+        return lo
+    m = 0
+    for x in levels:
+        if isinstance(x, float) and np.isnan(x):
+            m = max(m, 1)
+            continue
+        t = d.value_text(v, x)
+        t = t if t is not None else _numtxt(d, v, x)
+        m = max(m, _blen(t) if nbytes else len(t))
+    return min(hi, max(lo, m + plus))
+
+
 def _tab1(ip, d, v, base, p):
-    x = d.cols[v][base]
+    allx = d.cols[v]
+    wt = _tab_weights(ip, p, d)
     miss = p.opts.has('missing', 1)
-    if not d.isstr(v) and not miss:
-        x = x[~np.isnan(x)]
-    if d.isstr(v) and not miss:
-        x = x[x != '']
+    nol = p.opts.has('nolabel', 3)
+    sel = base.copy()
+    if not miss:
+        sel &= (allx != '') if d.isstr(v) else ~np.isnan(np.asarray(allx, dtype=float))
+    x = allx[sel]
+    w = wt[sel]
     lv = _levels(d, v, x, miss)
-    tot = len(x)
-    name = d.varlab.get(v, v) if False else v
-    labw = max(10, min(30, max([len(_lab(d, v, l, p.opts.has('nolabel'))) for l in lv] + [len(abbrev(v, 30))]) + 1))
-    ip.txt('\n' + f'{abbrev(v, labw):>{labw}} |      Freq.     Percent        Cum.\n')
-    ip.txt('-' * (labw + 1) + '+-----------------------------------\n')
-    cum = 0
     counts = []
     for l in lv:
         if isinstance(l, float) and np.isnan(l):
-            c = int(np.isnan(x).sum())
+            counts.append(float(w[np.isnan(x)].sum()))
         else:
-            c = int(np.sum(x == l))
-        counts.append(c)
+            counts.append(float(w[x == l].sum()))
+    tot = float(sum(counts))
+    if tot == 0:
+        ip.txt('no observations\n')
+        ip.set_r(scalars={'N': 0, 'r': 0})
+        return
+    labw = _stub_width(d, v, lv, nol, 11, 39, 0)
+    head = _tab_wrap(d.varlab.get(v) or v, labw)
+    ip.txt('\n')
+    for h in head[:-1]:
+        ip.txt(f'{h:>{labw}} |\n')
+    ip.txt(f'{head[-1]:>{labw}} |      Freq.     Percent        Cum.\n')
+    ip.txt('-' * (labw + 1) + '+-----------------------------------\n')
+    cum = 0
+    for l, c in zip(lv, counts):
         cum += c
-        ip.txt(f'{_lab(d, v, l, p.opts.has("nolabel"))[:labw]:>{labw}} |')
+        ip.txt(f'{_row_text(d, v, l, nol, labw, labw):>{labw}} |')
         ip.res(f'{comma_int(c):>11}{100 * c / tot:>12.2f}{100 * cum / tot:>12.2f}\n')
     ip.txt('-' * (labw + 1) + '+-----------------------------------\n')
     ip.txt(f'{"Total":>{labw}} |')
     ip.res(f'{comma_int(tot):>11}{100.0:>12.2f}\n')
     ip.set_r(scalars={'N': tot, 'r': len(lv)})
+    mc = p.opts.get('matcell', 5)
+    if mc:
+        ip.matrices[mc.strip()] = E.Matrix(np.array(counts).reshape(-1, 1), None, None)
+    mr = p.opts.get('matrow', 5)
+    if mr:
+        if d.isstr(v):
+            raise StataError('matrow() not allowed with string variables', 109)
+        ip.matrices[mr.strip()] = E.Matrix(np.array(lv, dtype=float).reshape(-1, 1), None, None)
     if p.opts.has('generate', 3):
         stub = p.opts.get('generate', 3)
-        allx = d.cols[v]
         for k, l in enumerate(lv, 1):
-            d.add_var(f'{stub}{k}', np.where(np.isnan(allx) if not d.isstr(v) else allx == '', np.nan,
-                                              (allx == l).astype(float)), 'byte')
+            if isinstance(l, float) and np.isnan(l):
+                ind = np.isnan(allx).astype(float)
+            else:
+                ind = np.where(np.isnan(allx) if not d.isstr(v) else allx == '', np.nan,
+                               (allx == l).astype(float))
+            if isinstance(l, float) and np.isnan(l):
+                lt = '.'
+            elif d.isstr(v):
+                lt = str(l)
+            else:
+                lt = d.value_text(v, l) if not nol else None
+                lt = lt if lt is not None else num_to_macro(l)
+            d.add_var(f'{stub}{k}', ind, 'byte', label=f'{v}=={lt}')
+
+
+_TAB_KEY = {'freq': 'frequency', 'expected': 'expected frequency', 'cchi2': 'chi2 contribution',
+            'clrchi2': 'LR chi2 contribution', 'row': 'row percentage', 'col': 'column percentage',
+            'cell': 'cell percentage'}
+
+
+def _fisher_rxc(T):
+    """Two-sided exact p for an r x c table (sum of probabilities <= the observed one)."""
+    T = np.asarray(T, dtype=int)
+    rs = T.sum(axis=1)
+    cs = T.sum(axis=0)
+    n = int(T.sum())
+    lf = [math.lgamma(k + 1) for k in range(n + 1)]
+    const = sum(lf[r] for r in rs) + sum(lf[c] for c in cs) - lf[n]
+
+    def lp(tab):
+        return const - sum(lf[x] for x in tab)
+    pobs = lp(T.ravel().tolist())
+    R, C = T.shape
+    total = [0.0]
+    count = [0]
+
+    def rec(i, colrem, cur):
+        if i == R - 1:
+            row = list(colrem)
+            if sum(row) != rs[i]:
+                return
+            count[0] += 1
+            if count[0] > 2000000:
+                raise StataError('exact computation too large for Stata Web', 910)
+            v = lp(cur + row)
+            if v <= pobs + 1e-7 * abs(pobs) + 1e-12:
+                total[0] += math.exp(v)
+            return
+
+        def fill(j, left, row):
+            if j == C - 1:
+                if left <= colrem[j]:
+                    rr = row + [left]
+                    rec(i + 1, [colrem[k] - rr[k] for k in range(C)], cur + rr)
+                return
+            rest_cap = sum(colrem[j + 1:])
+            for x in range(max(0, left - rest_cap), min(left, colrem[j]) + 1):
+                fill(j + 1, left - x, row + [x])
+        fill(0, int(rs[i]), [])
+    rec(0, [int(c) for c in cs], [])
+    return min(1.0, total[0])
 
 
 def _tab2(ip, d, v1, v2, base, p):
-    x1 = d.cols[v1]
-    x2 = d.cols[v2]
-    miss = p.opts.has('missing', 1)
+    o = p.opts
+    x1, x2 = d.cols[v1], d.cols[v2]
+    wt = _tab_weights(ip, p, d)
+    miss = o.has('missing', 1)
+    nol = o.has('nolabel', 3)
     sel = base.copy()
     if not miss:
-        if not d.isstr(v1):
-            sel &= ~np.isnan(x1)
-        if not d.isstr(v2):
-            sel &= ~np.isnan(x2)
-    a, b = x1[sel], x2[sel]
+        for v, x in ((v1, x1), (v2, x2)):
+            sel &= (x != '') if d.isstr(v) else ~np.isnan(np.asarray(x, dtype=float))
+    a, b, w = x1[sel], x2[sel], wt[sel]
     l1 = _levels(d, v1, a, miss)
     l2 = _levels(d, v2, b, miss)
+
+    def eq(arr, val):
+        if isinstance(val, float) and np.isnan(val):
+            return np.isnan(arr)
+        return arr == val
     T = np.zeros((len(l1), len(l2)))
     for i, u in enumerate(l1):
-        for j, w in enumerate(l2):
-            T[i, j] = np.sum((a == u) & (b == w))
-    row = p.opts.has('row', 1)
-    col = p.opts.has('column', 3)
-    cell = p.opts.has('cell', 2)
-    nol = p.opts.has('nolabel')
-    labw = max(10, min(20, max([len(_lab(d, v1, l, nol)) for l in l1] + [len(v1)]) + 1))
-    cw = max(10, min(14, max([len(_lab(d, v2, l, nol)) for l in l2] + [8]) + 2))
-    tot = T.sum()
-    rs = T.sum(axis=1)
-    cs = T.sum(axis=0)
-    hdr_title = abbrev(v2, cw * len(l2))
-    ip.txt('\n')
-    if row or col or cell:
-        ip.txt('+-------------------+\n| Key               |\n|-------------------|\n')
-        if True:
-            ip.txt('|     frequency     |\n')
-        if row:
-            ip.txt('|  row percentage   |\n')
-        if col:
-            ip.txt('| column percentage |\n')
-        if cell:
-            ip.txt('|  cell percentage  |\n')
-        ip.txt('+-------------------+\n\n')
-    width = cw * len(l2)
-    ip.txt(f'{"":>{labw}} |{hdr_title:^{width}}|\n')
-    ip.txt(f'{abbrev(v1, labw):>{labw}} |' + ''.join(f'{_lab(d, v2, l, nol)[:cw - 1]:>{cw}}' for l in l2) + f' |{"Total":>10}\n')
-    ip.txt('-' * (labw + 1) + '+' + '-' * width + '-+' + '-' * 10 + '\n')
-    for i, u in enumerate(l1):
-        ip.txt(f'{_lab(d, v1, u, nol)[:labw]:>{labw}} |')
-        ip.res(''.join(f'{comma_int(T[i, j]):>{cw}}' for j in range(len(l2))) + f' |{comma_int(rs[i]):>10}\n')
-        if row:
-            ip.txt(f'{"":>{labw}} |')
-            ip.res(''.join(f'{100 * T[i, j] / rs[i] if rs[i] else 0:>{cw}.2f}' for j in range(len(l2))) + f' |{100.0:>10.2f}\n')
-        if col:
-            ip.txt(f'{"":>{labw}} |')
-            ip.res(''.join(f'{100 * T[i, j] / cs[j] if cs[j] else 0:>{cw}.2f}' for j in range(len(l2))) + f' |{100 * rs[i] / tot:>10.2f}\n')
-        if cell:
-            ip.txt(f'{"":>{labw}} |')
-            ip.res(''.join(f'{100 * T[i, j] / tot:>{cw}.2f}' for j in range(len(l2))) + f' |{100 * rs[i] / tot:>10.2f}\n')
-        if (row or col or cell) and i < len(l1) - 1:
-            ip.txt(f'{"":>{labw}} |{"":>{width}} |\n' if False else '')
-    ip.txt('-' * (labw + 1) + '+' + '-' * width + '-+' + '-' * 10 + '\n')
-    ip.txt(f'{"Total":>{labw}} |')
-    ip.res(''.join(f'{comma_int(cs[j]):>{cw}}' for j in range(len(l2))) + f' |{comma_int(tot):>10}\n')
-    if row:
-        ip.txt(f'{"":>{labw}} |')
-        ip.res(''.join(f'{100 * cs[j] / tot:>{cw}.2f}' for j in range(len(l2))) + f' |{100.0:>10.2f}\n')
-    if col:
-        ip.txt(f'{"":>{labw}} |')
-        ip.res(''.join(f'{100.0:>{cw}.2f}' for j in range(len(l2))) + f' |{100.0:>10.2f}\n')
-    res = {'N': tot, 'r': len(l1), 'c': len(l2)}
-    if p.opts.has('chi2', 2) or True:
-        E_ = np.outer(rs, cs) / tot if tot else T
-        with np.errstate(all='ignore'):
-            chi2 = np.nansum((T - E_) ** 2 / E_)
-        df = (len(l1) - 1) * (len(l2) - 1)
-        res['chi2'] = chi2
-        res['p'] = sps.chi2.sf(chi2, df) if df > 0 else np.nan
-        if p.opts.has('chi2', 2):
-            ip.txt(f'\n{"Pearson chi2(" + str(df) + ") = ":>32}')
-            ip.res(f'{chi2:8.4f}')
-            ip.txt('   Pr = ')
-            ip.res(f'{res["p"]:5.3f}\n')
+        mi = eq(a, u)
+        for j, z in enumerate(l2):
+            T[i, j] = w[mi & eq(b, z)].sum()
+    N = T.sum()
+    if N == 0:
+        ip.txt('no observations\n')
+        ip.set_r(scalars={'N': 0, 'r': 0, 'c': 0})
+        return
+    rs, cs = T.sum(axis=1), T.sum(axis=0)
+    Ex = np.outer(rs, cs) / N
+    with np.errstate(all='ignore'):
+        cchi = np.where(Ex > 0, (T - Ex) ** 2 / Ex, 0.0)
+        clr = np.where(T > 0, 2 * T * np.log(T / Ex), 0.0)
+    want = [k for k, nm, ml in (('freq', 'nofreq', 3), ('expected', 'expected', 3), ('cchi2', 'cchi2', 3),
+                                ('clrchi2', 'clrchi2', 3), ('row', 'row', 3), ('col', 'column', 3),
+                                ('cell', 'cell', 4)) if (k == 'freq') != o.has(nm, ml)]
+    # cell values, row totals (last column), column totals (last row), grand total
+    stat = {
+        'freq': (T, rs, cs, N),
+        'expected': (Ex, rs, cs, N),
+        'cchi2': (cchi, cchi.sum(axis=1), cchi.sum(axis=0), cchi.sum()),
+        'clrchi2': (clr, clr.sum(axis=1), clr.sum(axis=0), clr.sum()),
+        'row': (100 * T / rs[:, None], np.full(len(l1), 100.0), 100 * cs / N, 100.0),
+        'col': (100 * T / cs[None, :], 100 * rs / N, np.full(len(l2), 100.0), 100.0),
+        'cell': (100 * T / N, 100 * rs / N, 100 * cs / N, 100.0),
+    }
+
+    def f(k, x):
+        if k == 'freq':
+            return comma_int(x)
+        if k in ('expected', 'cchi2', 'clrchi2'):
+            return f'{x:.1f}'
+        return f'{x:.2f}'
+    if len(want) > 1 and not o.has('nokey', 4):
+        labs = [_TAB_KEY[k] for k in want]
+        iw = max(len(t) for t in labs + ['Key']) + 2
+        ip.txt('\n+' + '-' * iw + '+\n|' + ' Key'.ljust(iw) + '|\n|' + '-' * iw + '|\n')
+        for t in labs:
+            lead = (iw - len(t)) // 2
+            ip.txt('|' + ' ' * lead + t + ' ' * (iw - lead - len(t)) + '|\n')
+        ip.txt('+' + '-' * iw + '+\n')
+    SW = _stub_width(d, v1, l1, nol, 10, 21, 0, nbytes=True)   # two-way: label bytes
+    rtxt = [_row_text(d, v1, u, nol, SW, SW) for u in l1]
+    ctxt = [_col_text(d, v2, z, nol) for z in l2]
+    kmax = max(1, (79 - SW - 13) // 11)
+    panels = [list(range(s, min(len(l2), s + kmax))) for s in range(0, len(l2), kmax)]
+    rlab = d.varlab.get(v1) or v1
+    clab = d.varlab.get(v2) or v2
+    for pi, cols in enumerate(panels):
+        W = 11 * len(cols)
+        rl = _tab_wrap(rlab, SW)
+        cl = _tab_wrap(clab, W - 1)
+        nl = max(len(rl), len(cl) + 1)
+        rl = [''] * (nl - len(rl)) + rl
+        cl = [''] * (nl - 1 - len(cl)) + cl
+        ip.txt('\n')
+        for i in range(nl - 1):
+            line = f'{rl[i]:>{SW}} |'
+            if cl[i]:
+                line += ' ' * ((W - len(cl[i]) + 1) // 2) + cl[i]
+            ip.txt(line + '\n')
+        ip.txt(f'{rl[-1]:>{SW}} |' + ''.join((' ' if k else '') + f'{ctxt[j]:>10}' for k, j in enumerate(cols))
+               + ' |' + f'{"Total":>10}\n')
+        sep = '-' * (SW + 1) + '+' + '-' * W + '+' + '-' * 10 + '\n'
+        ip.txt(sep)
+        for i in range(len(l1)):
+            for s, k in enumerate(want):
+                cell, rt, _, _ = stat[k]
+                ip.txt(f'{(rtxt[i] if s == 0 else ""):>{SW}} |')
+                ip.res(''.join((' ' if q else '') + f'{f(k, cell[i, j]):>10}' for q, j in enumerate(cols)))
+                ip.txt(' |')
+                ip.res(f'{f(k, rt[i]):>10} \n')
+            if len(want) > 1 and i < len(l1) - 1:
+                ip.txt(sep)
+        ip.txt(sep)
+        for s, k in enumerate(want):
+            _, _, ct, gt = stat[k]
+            ip.txt(f'{("Total" if s == 0 else ""):>{SW}} |')
+            ip.res(''.join((' ' if q else '') + f'{f(k, ct[j]):>10}' for q, j in enumerate(cols)))
+            ip.txt(' |')
+            ip.res(f'{f(k, gt):>10} \n')
+        if pi < len(panels) - 1:
+            ip.txt('\n')
+    R, C = len(l1), len(l2)
+    res = {'N': N, 'r': R, 'c': C}
+    allst = o.has('all')
+    do_chi = o.has('chi2', 2) or allst
+    do_lr = o.has('lrchi2', 2) or allst
+    do_v = o.has('V') or allst
+    do_g = o.has('gamma', 2) or allst
+    do_tb = o.has('taub', 2) or allst
+    do_ex = o.has('exact', 2)
+    lines = []
+    if R > 1 and C > 1 and (do_chi or do_lr or do_v or do_g or do_tb or do_ex):
+        df = (R - 1) * (C - 1)
+        chi2 = float(cchi.sum())
+        if do_chi:
+            res['chi2'] = chi2
+            res['p'] = float(sps.chi2.sf(chi2, df))
+            lines.append(f'{"Pearson chi2(%d)" % df:>25} = ' + f'{chi2:8.4f}   Pr = {res["p"]:5.3f}')
+        if do_lr:
+            lr = float(clr.sum())
+            res['chi2_lr'] = lr
+            res['p_lr'] = float(sps.chi2.sf(lr, df))
+            lines.append(f'{"Likelihood-ratio chi2(%d)" % df:>25} = ' + f'{lr:8.4f}   Pr = {res["p_lr"]:5.3f}')
+        if do_v:
+            if R == 2 and C == 2:
+                V = (T[0, 0] * T[1, 1] - T[0, 1] * T[1, 0]) / math.sqrt(rs[0] * rs[1] * cs[0] * cs[1])
+            else:
+                V = math.sqrt(chi2 / (N * min(R - 1, C - 1)))
+            res['CramersV'] = float(V)
+            lines.append(f'{"Cramér" + chr(39) + "s V":>25} = ' + f'{V:8.4f}')
+        if do_g or do_tb:
+            A = np.zeros_like(T)
+            D = np.zeros_like(T)
+            for i in range(R):
+                for j in range(C):
+                    A[i, j] = T[i + 1:, j + 1:].sum() + T[:i, :j].sum()
+                    D[i, j] = T[i + 1:, :j].sum() + T[:i, j + 1:].sum()
+            P, Q = float((T * A).sum()), float((T * D).sum())
+            if do_g:
+                g = (P - Q) / (P + Q) if P + Q else math.nan
+                ase = 4 / (P + Q) ** 2 * math.sqrt(float((T * (Q * A - P * D) ** 2).sum())) if P + Q else math.nan
+                res['gamma'] = g
+                res['ase_gam'] = ase
+                lines.append(f'{"gamma":>25} = ' + f'{g:8.4f}  ASE = {ase:5.3f}')
+            if do_tb:
+                wr = N * N - float((rs ** 2).sum())
+                wc = N * N - float((cs ** 2).sum())
+                tb = (P - Q) / math.sqrt(wr * wc)
+                dd = A - D
+                vv = np.outer(rs, np.ones(C)) * wc + np.outer(np.ones(R), cs) * wr
+                ase = math.sqrt(max(0.0, float((T * (2 * math.sqrt(wr * wc) * dd + tb * vv) ** 2).sum())
+                                    - N ** 3 * tb ** 2 * (wr + wc) ** 2)) / (wr * wc)
+                res['taub'] = tb
+                res['ase_taub'] = ase
+                lines.append(f'{"Kendall" + chr(39) + "s tau-b":>25} = ' + f'{tb:8.4f}  ASE = {ase:5.3f}')
+        if do_ex:
+            if R == 2 and C == 2:
+                Ti = T.astype(int)
+                pe = float(sps.fisher_exact(Ti)[1])
+                p1 = float(min(sps.fisher_exact(Ti, 'less')[1], sps.fisher_exact(Ti, 'greater')[1]))
+                res['p_exact'] = pe
+                res['p1_exact'] = p1
+                lines.append(f'{"Fisher" + chr(39) + "s exact":>25} =' + ' ' * 17 + f'{pe:5.3f}')
+                lines.append(f'{"1-sided Fisher" + chr(39) + "s exact":>25} =' + ' ' * 17 + f'{p1:5.3f}')
+            else:
+                pe = _fisher_rxc(T)
+                res['p_exact'] = pe
+                lines.append(f'{"Fisher" + chr(39) + "s exact":>25} =' + ' ' * 17 + f'{pe:5.3f}')
+    if lines:
+        ip.txt('\n')
+        for ln in lines:
+            ip.txt(ln + '\n')
     ip.set_r(scalars=res)
+    mc = o.get('matcell', 5)
+    if mc:
+        ip.matrices[mc.strip()] = E.Matrix(T, None, None)
+    mr = o.get('matrow', 5)
+    if mr:
+        ip.matrices[mr.strip()] = E.Matrix(np.array(l1, dtype=float).reshape(-1, 1), None, None)
+    mcol = o.get('matcol', 5)
+    if mcol:
+        ip.matrices[mcol.strip()] = E.Matrix(np.array(l2, dtype=float).reshape(1, -1), None, None)
 
 
 def _tab_summ(ip, d, vars_, sv, base, p):
@@ -590,6 +865,7 @@ def cmd_correlate(ip, cmd, rest, by):
         C = np.corrcoef(X[sel].T)
         ip.txt(f'(obs={comma_int(int(sel.sum()))})\n\n')
         _corr_table(ip, vars_, C, None, None)
+        ip.txt('\n')
         ip.set_r(scalars={'N': int(sel.sum()), 'rho': C[0, 1] if k > 1 else 1.0},
                  matrices={'C': E.Matrix(C, vars_, vars_)})
         return
@@ -606,29 +882,35 @@ def cmd_correlate(ip, cmd, rest, by):
             P[i, j] = P[j, i] = 2 * sps.t.sf(abs(t), n - 2)
             Nn[i, j] = n
     star = float(p.opts.get('star')) if p.opts.has('star') else None
-    _corr_table(ip, vars_, C, P if (star or p.opts.has('sig')) else None, star, sig=p.opts.has('sig'))
+    ip.txt('\n')
+    _corr_table(ip, vars_, C, P if (star or p.opts.has('sig')) else None, star, sig=p.opts.has('sig'), pw=True)
     ip.set_r(matrices={'C': E.Matrix(C, vars_, vars_)})
 
 
-def _corr_table(ip, vars_, C, P, star, sig=False):
+def _corr_table(ip, vars_, C, P, star, sig=False, pw=False):
+    """correlate / pwcorr matrix as Stata 19: blocks of 7 columns, cells 9 wide; pwcorr keeps a star column
+    and, with sig, a row of p-values and an empty row under each variable."""
     k = len(vars_)
-    for j0 in range(0, k, 6):
-        js = range(j0, min(k, j0 + 6))
+    for j0 in range(0, k, 7):
+        if j0:
+            ip.txt('\n')
+        js = list(range(j0, min(k, j0 + 7)))
         ip.txt(f'{"":>13}|' + ''.join(f'{abbrev(vars_[j], 8):>9}' for j in js) + '\n')
         ip.txt('-' * 13 + '+' + '-' * (9 * len(js)) + '\n')
         for i in range(j0, k):
             ip.txt(f'{abbrev(vars_[i]):>12} |')
-            cells = ''
+            cells = ' ' if pw else ''
             for j in js:
                 if j > i:
                     break
-                s = f'{C[i, j]:.4f}'
-                if i == j:
-                    s = '1.0000'
+                v = '1.0000' if i == j else f'{C[i, j]:.4f}'
                 st = '*' if (star and P is not None and i != j and P[i, j] < star) else ' '
-                cells += f'{s:>8}{st}'
-            ip.res(cells.rstrip() + '\n')
+                cells += (f'{v:>8}' + st) if pw else f'{v:>9}'
+            ip.res((cells if pw else cells.rstrip()) + '\n')
             if sig and P is not None:
+                pv = ' ' + ''.join(f'{P[i, j]:>8.4f} ' for j in js if j < i)
                 ip.txt(f'{"":>12} |')
-                ip.res(''.join(f'{P[i, j]:>8.4f} ' if j < i else '         ' for j in js if j <= i) + '\n')
-        ip.txt('\n')
+                ip.res(pv.rstrip() + '\n')
+                ip.txt(f'{"":>12} |\n')
+
+

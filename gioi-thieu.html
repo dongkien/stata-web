@@ -74,6 +74,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   <ul>
     <li><b>Kinh tế lượng nền tảng:</b> hồi quy, chẩn đoán phần dư, kiểm định phương sai sai số thay đổi và dạng hàm, kiểm định phi tuyến, so sánh mô hình, hồi quy phân vị, logit/probit và hiệu ứng biên, dữ liệu bảng, biến công cụ, mô phỏng Monte Carlo và bootstrap. Khoảng 60 bộ dữ liệu của giáo trình Wooldridge có sẵn trên trang.</li>
     <li><b>Kinh tế lượng chuỗi thời gian:</b> kiểm định tự tương quan, Newey-West, Prais-Winsten, nghiệm đơn vị, correlogram, ARIMA, ARCH/GARCH, VAR với nhân quả Granger và hàm phản ứng xung, đồng liên kết và VEC.</li>
+    <li><b>Mô hình DSGE:</b> dsge và dsgenl, tìm trạng thái dừng, kiểm Blanchard-Kahn, ma trận chính sách, hàm phản ứng xung, ước lượng tham số trên dữ liệu.</li>
     <li><b>Đánh giá tác động và suy diễn nhân quả:</b> RCT, IV, DID (kể cả DID nhiều mốc với csdid, did_imputation, bacondecomp), PSM, RDD, kiểm soát tổng hợp (SCM), phân tích độ vững.</li>
     <li><b>Học liệu các học phần:</b> do-file của QLY802 (tiến sĩ), DAS604 (thạc sĩ), đề bài lab KTEE213 (đại học) và sách "Đo thế giới".</li>
   </ul>
@@ -144,7 +145,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
 <p>Ô <b>Do-file mẫu</b> trên thanh công cụ xếp các do-file theo nhóm:</p>
 <table>
   <tr><th>Nhóm</th><th>Nội dung</th></tr>
-  <tr><td>KTL</td><td>Kinh tế lượng nền tảng với dữ liệu Wooldridge; kinh tế lượng chuỗi thời gian (đường Phillips, nghiệm đơn vị, ARIMA, VAR, VEC).</td></tr>
+  <tr><td>KTL</td><td>Kinh tế lượng nền tảng với dữ liệu Wooldridge; kinh tế lượng chuỗi thời gian (đường Phillips, nghiệm đơn vị, ARIMA, VAR, VEC); mô hình DSGE (RBC hiệu chỉnh, Tân Keynes ước lượng); ước lượng Bayes cho DSGE và hồi quy (<code>KTL_bayes_dsge</code>).</td></tr>
   <tr><td>QLY802</td><td>Đánh giá tác động chính sách (tiến sĩ): mô phỏng, DID và event study, RDD, PSM và SCM, độ vững.</td></tr>
   <tr><td>DAS604</td><td>Suy diễn nhân quả (thạc sĩ): mô phỏng, DID, IV, RDD, độ nhạy.</td></tr>
   <tr><td>KTEE213</td><td>Đánh giá tác động (đại học): đề bài lab 0 đến 5, chỉ có câu hỏi và mã khởi đầu, không kèm đáp án.</td></tr>
@@ -157,14 +158,17 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
 <p>Gõ <code>help</code> để xem danh sách đầy đủ theo nhóm; gõ <code>help tên_lệnh</code> để kiểm tra một lệnh. Tóm tắt:</p>
 <table>
   <tr><th>Nhóm</th><th>Lệnh tiêu biểu</th></tr>
-  <tr><td>Dữ liệu và biến</td><td>use, save, import/export excel và delimited, merge, append, reshape, collapse, generate, replace, egen, recode, label, encode/decode</td></tr>
-  <tr><td>Thống kê mô tả và kiểm định</td><td>summarize, tabulate, table, tabstat, correlate, ttest, ttesti, sdtest, robvar, prtest, ranksum, spearman, ktau, anova, oneway, centile, proportion, power</td></tr>
-  <tr><td>Hồi quy và chẩn đoán</td><td>regress (trọng số, robust, cluster, bootstrap, beta), predict (stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta), estat hettest/imtest/ovtest/vif/ic, test, testnl, lincom, nlcom, lrtest, margins, avplot, lvr2plot, rvfplot</td></tr>
+  <tr><td>Dữ liệu và biến</td><td>use, save, import/export excel và delimited, infile, infix, input, merge, joinby, cross, append, reshape, collapse, xpose, stack, separate, generate, replace, egen, recode, recast, label, numlabel, labelbook, char, encode/decode, mkspline, putexcel; hàm ngày tháng date(), mdy(), year(), month(), mofd(), qofd()... và định dạng %td, %tm, %tq</td></tr>
+  <tr><td>Thống kê mô tả và kiểm định</td><td>summarize, tabulate, tabi, table, tabstat, correlate, ttest, ttesti, sdtest, robvar, prtest, bitest, esize, ranksum, spearman, ktau, anova, oneway, centile, proportion, total, ratio, stem, lv, cumul, ladder, boxcox, sfrancia, power</td></tr>
+  <tr><td>Hồi quy và chẩn đoán</td><td>regress (trọng số, robust, cluster, bootstrap, beta), predict (stdp, stdf, leverage, cooksd, rstandard, rstudent, dfbeta), estat hettest/imtest/ovtest/vif/ic, test, testnl, lincom, nlcom, predictnl, contrast, pwcompare, lrtest, margins, cnsreg, mvreg, avplot, lvr2plot, rvfplot</td></tr>
   <tr><td>Mô hình khác</td><td>qreg, sqreg, rreg, logit, probit, poisson, nbreg, tobit, ologit, oprobit, mlogit, xtreg fe/re/be/mle, reghdfe, ivregress 2sls/liml/gmm</td></tr>
   <tr><td>Chuỗi thời gian</td><td>tsset, toán tử L./D./F./S. và L(1/4)., tq() tm() td(); estat dwatson/bgodfrey/durbinalt/archlm, newey, prais, rolling; dfuller, pperron, dfgls, kpss, corrgram, ac, pac, wntestq; tsfilter, tssmooth; arima, arch/garch, estat aroots; var, varsoc, vargranger, varstable, irf, fcast, vecrank, vec</td></tr>
+  <tr><td>DSGE</td><td>dsge, dsgenl (giải với <code>solve</code> hoặc ước lượng hợp lý cực đại), constraint, estat steady/stable/policy/transition/covariance, irf</td></tr>
+  <tr><td>Bayes</td><td>bayes: dsge, bayes: dsgenl, bayes: regress (prior, mcmcsize, burnin, thinning, rseed, initial, block, saving), bayesstats summary/ess/ic, bayesgraph diagnostics/trace/histogram/kdensity, bayestest interval</td></tr>
   <tr><td>Suy diễn nhân quả</td><td>didregress, csdid, sdid, bacondecomp, did_imputation, psmatch2, teffects, kmatch, rdrobust, rddensity, synth, synth_runner, ritest, psacalc, sensemakr, ddml</td></tr>
   <tr><td>Lập trình và mô phỏng</td><td>program define (rclass, eclass), args, syntax, foreach, forvalues, while, simulate, bootstrap, jackknife, statsby, matrix, local, global</td></tr>
-  <tr><td>Đồ thị và bảng</td><td>histogram, kdensity, twoway, graph bar/box/matrix, coefplot, marginsplot, esttab, outreg2</td></tr>
+  <tr><td>Mata (rút gọn)</td><td>mata ... end, mata: lệnh; for, while, if/else; toán tử ma trận; printf; J, I, rows, cols, colsum, luinv, invsym, cholesky, lusolve, det, eigensystem, symeigensystem, geigensystem; function; cross, svd, ttail, chi2tail; optimize(); st_matrix, st_numscalar, st_local, st_data, st_view, st_store, st_addobs</td></tr>
+  <tr><td>Đồ thị và bảng</td><td>histogram, kdensity, twoway, lowess, graph bar/box/matrix/pie/dot, dotplot, gladder, coefplot, marginsplot, esttab, outreg2, putexcel</td></tr>
 </table>
 
 <h3 id="toc-do">2.8. Tốc độ và quy mô dữ liệu</h3>
@@ -173,12 +177,16 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
   <li>Hồi quy với 1 triệu quan sát: dưới 1 giây; logit 1 triệu quan sát: khoảng 2 giây; reghdfe hai chiều cố định 1 triệu quan sát: khoảng 9 giây.</li>
   <li>Khoảng 5 triệu quan sát vẫn chạy được. Từ khoảng 15 triệu quan sát trở lên, trình duyệt hết bộ nhớ: trang báo lỗi chứ không treo.</li>
   <li>Bootstrap, jackknife, simulate lặp lại cả lệnh nhiều lần, nên chọn số lần lặp vừa phải (vài trăm) khi thực hành.</li>
+  <li><code>bayes: dsge</code> giải lại mô hình ở mỗi lần lặp MCMC: lab Chương 10 sách DSGE (15.000 lần lặp, 31 quan sát) mất khoảng 9 giây; do-file <code>KTL_bayes_dsge</code> khoảng 20 giây. <code>bayes: dsgenl</code> chậm hơn nhiều vì phải tìm trạng thái dừng ở mỗi lần lặp; khi thực hành nên giảm <code>mcmcsize()</code>.</li>
+  <li>Kiểm soát tổng hợp (<code>synth</code>, <code>synth2</code>) với nhiều đơn vị đối chứng và kiểm định giả dược rất nặng trên trình duyệt: ví dụ California với 38 bang đối chứng mất khoảng 15 phút, trong khi do-file 20 đơn vị chỉ mất chưa tới 10 giây.</li>
 </ul>
 
 <h3 id="khac-stata">2.9. Những điểm khác Stata</h3>
 <ul>
   <li><b>Số ngẫu nhiên:</b> cùng <code>set seed</code> nhưng chuỗi số khác Stata, nên dữ liệu mô phỏng, bootstrap và chia mẫu ngẫu nhiên cho kết quả gần nhưng không giống hệt.</li>
-  <li><b>Mata và lệnh ngoài danh sách:</b> trang không chạy mã mata, sem; DSGE đang được bổ sung. Khi gặp, trang báo lỗi rõ ràng để bạn chuyển phần đó sang Stata.</li>
+  <li><b>Bayes:</b> thuật toán, prior, bảng kết quả và các thống kê sau ước lượng làm theo Stata, nhưng chuỗi MCMC dùng bộ sinh số ngẫu nhiên khác, nên trung bình, độ lệch chuẩn posterior và log hợp lý biên chỉ gần Stata trong sai số Monte Carlo (cột MCSE); tỷ lệ chấp nhận và ESS cùng cỡ nhưng không trùng.</li>
+  <li><b>Mata:</b> trang có bản mata rút gọn, đủ cho tính toán ma trận, vòng lặp và <code>printf</code> trong bài giảng (các lab có mata của sách DSGE chạy khớp Stata). Có <code>function</code>, <code>optimize()</code> và các hàm <code>st_store</code>, <code>st_view</code> để tự tính OLS, IV, MLE bằng ma trận rồi so với lệnh có sẵn. Chưa có struct, class, con trỏ tổng quát, <code>moptimize</code>; khi gặp, trang báo lỗi rõ ràng.</li>
+  <li><b>Lệnh ngoài danh sách:</b> trang chưa chạy sem. Khi gặp, trang báo lỗi rõ ràng để bạn chuyển phần đó sang Stata.</li>
   <li><b>Hỗ trợ một phần:</b> lệnh chưa có trong trang sẽ báo "unrecognized"; một số tùy chọn ít dùng của các lệnh đã có có thể chưa được xử lý. Khi kết quả trông khác thường, hãy chạy đối chiếu trên Stata.</li>
   <li><b>Định nghĩa lại chương trình:</b> giống Stata, chạy lại một do-file có <code>program define</code> sẽ báo lỗi "already defined"; hãy thêm <code>capture program drop tên</code> ngay trước định nghĩa.</li>
 </ul>

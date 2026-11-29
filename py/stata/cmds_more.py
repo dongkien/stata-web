@@ -423,7 +423,7 @@ def cmd_swilk(ip, cmd, rest, by):
     p = parse_command(rest)
     d = ip.data
     vl = d.expand_varlist(p.body.split())
-    ip.txt('\n%sShapiro–Wilk W test for normal data\n\n' % (' ' * 18))
+    ip.txt('\n%sShapiro–Wilk W test for normal data\n\n' % (' ' * 19))
     ip.txt('    Variable |        Obs       W           V         z       Prob>z\n' + '-' * 13 + '+' + '-' * 54 + '\n')
     for v in vl:
         x = _vals(ip, p, v)
@@ -433,7 +433,7 @@ def cmd_swilk(ip, cmd, rest, by):
         mu = 0.0038915 * u ** 3 - 0.083751 * u ** 2 - 0.31082 * u - 1.5861
         V = (1 - W) / np.exp(mu) if n >= 12 else np.nan
         z = st.norm.isf(pv)
-        ip.txt('%12s |' % abbrev(v, 12)); ip.res('%11s%10.5f%11.3f%10.3f%11.5f\n' % (comma_int(n), W, V, z, pv))
+        ip.txt('%12s |' % abbrev(v, 12)); ip.res('%11s%11.5f%11.3f%10.3f%11.5f\n' % (comma_int(n), W, V, z, pv))
         ip.set_r(scalars={'N': n, 'W': W, 'V': V, 'z': z, 'p': pv})
 
 

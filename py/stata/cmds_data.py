@@ -1,6 +1,7 @@
 """Data management commands."""
 import io
 import os
+import math
 import re
 
 import numpy as np
@@ -81,6 +82,52 @@ def cmd_generate(ip, cmd, rest, by):
         ip.txt(f'({comma_int(nmiss)} missing value{"s" if nmiss != 1 else ""} generated)\n')
 
 
+def _self_lag(exp, name):
+    """Largest lag by which a replace expression refers to its own target (L.x, L2.x, x[_n-1]); 0 if none.
+    Stata's replace works observation by observation, so such recursions see the values just replaced."""
+    K = 0
+    for m in re.finditer(r'(?<![\w.])[Ll](\d*)\.' + re.escape(name) + r'\b', exp):
+        K = max(K, int(m.group(1) or 1))
+    for m in re.finditer(r'(?<![\w.])' + re.escape(name) + r'\s*\[\s*_n\s*-\s*(\d+)\s*\]', exp):
+        K = max(K, int(m.group(1)))
+    return K
+
+
+def _replace_sequential(ip, d, name, exp, mask, byc, K):
+    """Evaluate a self-referencing replace one observation at a time on a small window of K+1 rows."""
+    from .data import Data
+    node = E.parse(exp)
+    n = d.n
+    col = d.cols[name].astype(float).copy()
+    if byc is None:
+        start, size, pos = np.zeros(n, dtype=int), np.full(n, n), np.arange(n)
+        gid = np.zeros(n, dtype=int)
+    else:
+        gid, start, size, pos = byc
+    typ = d.types[name]
+    w = Data()
+    w.types, w.formats, w.varlab, w.vallab, w.labels = d.types, d.formats, d.varlab, d.vallab, d.labels
+    w.ts = d.ts
+    w.vars = list(d.vars)
+    out = col.copy()
+    for i in np.flatnonzero(mask):
+        lo = max(0, i - K, int(start[i]) if byc is not None else 0)
+        w.cols = {v: (col if v == name else d.cols[v])[lo:i + 1] for v in d.vars}
+        w.n = i + 1 - lo
+        sl = slice(lo, i + 1)
+        ctx = E.Ctx(ip, w, (gid[sl], np.asarray(start[sl]) - lo, size[sl], pos[sl]))
+        v = E.evaluate(node, ctx)
+        if isinstance(v, np.ndarray):
+            v = v[-1] if v.size else np.nan
+        if isinstance(v, str):
+            raise StataError('type mismatch', 109)
+        v = float(v)
+        # the stored (float) value is what the next observation sees
+        col[i] = float(store_cast(np.array([v]), typ)[0]) if not math.isnan(v) else np.nan
+        out[i] = v
+    return out
+
+
 @command('replace')
 def cmd_replace(ip, cmd, rest, by):
     p = parse_command(rest)
@@ -90,8 +137,14 @@ def cmd_replace(ip, cmd, rest, by):
     d = ip.data
     name = d.resolve(m.group(1), allow_abbrev=False)
     byc = _by_ctx(ip, by)
-    val = E.eval_expr(m.group(2).strip(), E.Ctx(ip, d, byc))
-    mask = ip.mark(p, d, byc)
+    K = _self_lag(m.group(2), name)
+    if K and not d.isstr(name) and d.n:
+        mask = ip.mark(p, d, byc)
+        val = _replace_sequential(ip, d, name, m.group(2).strip(), mask, byc, K)
+    else:
+        # value before the if condition: keeps the order of random draws of earlier versions
+        val = E.eval_expr(m.group(2).strip(), E.Ctx(ip, d, byc))
+        mask = ip.mark(p, d, byc)
     old = d.cols[name]
     if d.isstr(name):
         if not (isinstance(val, str) or (isinstance(val, np.ndarray) and val.dtype == object)):
@@ -687,6 +740,8 @@ def cmd_use(ip, cmd, rest, by):
         m = ip.mark(p, d)
         d.keep_obs(m)
         ip.data = old
+    if vars_ or p.if_exp or p.in_range:
+        d.saved_fp = d.fingerprint()      # use with a subset is not a change (Stata)
     ip.data = d
     if d.label:
         ip.txt(f'({d.label})\n')
@@ -733,7 +788,8 @@ def cmd_webuse(ip, cmd, rest, by):
     for cand in (os.path.join(ip.workdir, 'data', nm), os.path.join(ip.workdir, nm), os.path.join('/examples/data', nm)):
         if os.path.exists(cand):
             d = read_dta(cand)
-            d.filename = nm
+            # Stata names the source: the stata-press URL for webuse, the base ado folder for sysuse
+            d.filename = ('https://www.stata-press.com/data/r19/' + nm) if cmd == 'webuse' else nm
             ip.data = d
             if d.label:
                 ip.txt(f'({d.label})\n')
@@ -759,14 +815,23 @@ def cmd_save(ip, cmd, rest, by):
     p = parse_command(rest)
     fn = unquote(p.body.strip()) or ip.data.filename
     path = ip.path(fn, ext='.dta')
-    if os.path.exists(path) and not p.opts.has('replace'):
-        raise StataError(f'file {fn} already exists', 602)
+    existed = os.path.exists(path)
+    shown = fn if os.path.splitext(fn)[1] else fn + '.dta'
+    if existed and not p.opts.has('replace'):
+        raise StataError(f'file {shown} already exists', 602)
+    if p.opts.has('replace') and not existed:
+        ip.txt(f'(file {shown} not found)\n')
     dd = os.path.dirname(path)
     if dd:
         os.makedirs(dd, exist_ok=True)
     write_dta(ip.data, path)
     ip.data.filename = os.path.basename(path)
-    ip.txt(f'file {fn if fn.endswith(".dta") else fn + ".dta"} saved\n')
+    import datetime as _dt
+    _now = _dt.datetime.now()
+    ip.data.timestamp = f'{_now.day} {_now.strftime("%b %Y %H:%M")}'
+    ip.data.saved_fp = ip.data.fingerprint()
+    # a file whose extension is not .dta (a tempfile such as /tmp/St123.000001) is "saved as .dta format"
+    ip.txt(f'file {shown} saved' + ('\n' if shown.lower().endswith('.dta') else ' as .dta format\n'))
 
 
 def _colname_to_idx(c):
@@ -877,6 +942,15 @@ def cmd_import(ip, cmd, rest, by):
         if delim in ('tab', '\\t'):
             delim = '\t'
         enc = unquote(o.get('encoding') or 'utf-8')
+        if not o.get('encoding'):
+            # Stata detects the encoding when none is given and says which one it picked
+            try:
+                with open(path, 'rb') as fh_:
+                    fh_.read().decode('utf-8')
+                ip.txt('(encoding automatically selected: UTF-8)\n')
+            except (UnicodeDecodeError, OSError):
+                enc = 'latin-1'
+                ip.txt('(encoding automatically selected: ISO-8859-1)\n')
         vn = (o.get('varnames') or '1').strip()
         try:
             raw = pd.read_csv(path, sep=delim, header=None, dtype=str, encoding=enc, engine='python',
@@ -1107,12 +1181,15 @@ def cmd_merge(ip, cmd, rest, by):
     if not p.opts.has('noreport'):
         ip.txt('\n    Result                      Number of obs\n')
         ip.txt('    -----------------------------------------\n')
+        nogen = p.opts.has('nogenerate') or p.opts.has('nogen')
+        tag = (lambda k: '  ') if nogen else (lambda k: f'  (_merge=={k})')
         ip.txt(f'    Not matched              {comma_int(n1 + n2):>16}\n')
         if n1 + n2:
-            ip.txt(f'        from master          {comma_int(n1):>16}  (_merge==1)\n')
-            ip.txt(f'        from using           {comma_int(n2):>16}  (_merge==2)\n')
-        ip.txt('\n')
-        ip.txt(f'    Matched                  {comma_int(n3):>16}  (_merge==3)\n')
+            # Stata: from master/using lines and a blank line only when some are not matched
+            ip.txt(f'        from master          {comma_int(n1):>16}{tag(1)}\n')
+            ip.txt(f'        from using           {comma_int(n2):>16}{tag(2)}\n')
+            ip.txt('\n')
+        ip.txt(f'    Matched                  {comma_int(n3):>16}{tag(3)}\n')
         ip.txt('    -----------------------------------------\n')
 
 
@@ -1248,34 +1325,104 @@ def cmd_collapse(ip, cmd, rest, by):
 
 
 # ------------------------------------------------------------------ describe
+def _desc_var_lines(ip, d, vars_):
+    for v in vars_:
+        name = abbrev(v, 15)
+        ip.res(f'{name:<16}')
+        lab = d.varlab.get(v, '')
+        head = f'{d.types[v]:<8}{d.formats.get(v, ""):<11}{(d.vallab.get(v, "") or "")[:10]:<11}'
+        vl = d.vallab.get(v, '') or ''
+        if len(vl) > 10:
+            # a long value-label name is shown in full; the variable label goes to the next line
+            ip.txt(f'{d.types[v]:<8}{d.formats.get(v, ""):<11}{vl}\n')
+            if lab:
+                for q in _desc_wrap(lab, 33, 31):
+                    ip.txt(' ' * 46 + q + '\n')
+        elif len(lab) <= 79 - 46:
+            ip.txt(head + lab + '\n')
+        else:
+            # Stata wraps long variable labels, continuation lines start at column 49
+            lines = _desc_wrap(lab, 33, 31)
+            ip.txt(head + lines[0] + '\n')
+            for q in lines[1:]:
+                ip.txt(' ' * 48 + q + '\n')
+
+
+def _desc_wrap(text, w1, w2):
+    """Word wrap with a first-line width w1 and continuation width w2."""
+    if len(text) <= w1:
+        return [text]
+    lines, cur = [], ''
+    for w in text.split():
+        width = w1 if not lines else w2
+        if not cur:
+            cur = w
+        elif len(cur) + 1 + len(w) <= width:
+            cur += ' ' + w
+        else:
+            lines.append(cur)
+            cur = w
+    lines.append(cur)
+    return lines
+
+
+def _dta_width(d):
+    w = 0
+    for v in d.vars:
+        t = d.types[v]
+        if is_str_type(t):
+            try:
+                w += int(t[3:])
+            except ValueError:
+                w += 8
+        else:
+            w += {'byte': 1, 'int': 2, 'long': 4, 'float': 4, 'double': 8}.get(t, 8)
+    return w
+
+
 @command('describe')
 def cmd_describe(ip, cmd, rest, by):
     p = parse_command(rest)
     d = ip.data
     vars_ = d.expand_varlist(split_top(p.body)) if p.body.strip() else d.vars
-    if not p.body.strip() or p.opts.has('short'):
+    short = p.opts.has('short', 2)
+    changed = d.changed()
+    if not p.body.strip() or short:
         fn = d.filename or ''
         if fn:
             ip.txt(f'\nContains data from ')
             ip.res(fn + '\n')
         else:
             ip.txt('\nContains data\n')
-        ip.txt(f' Observations: {comma_int(d.n):>13}{"  " + d.label if d.label else ""}\n')
-        ip.txt(f'    Variables: {len(d.vars):>13}\n')
-    if p.opts.has('short'):
-        return
-    ip.txt('-' * 79 + '\n')
-    ip.txt('Variable      Storage   Display    Value\n')
-    ip.txt('    name         type    format    label      Variable label\n')
-    ip.txt('-' * 79 + '\n')
-    for v in vars_:
-        name = abbrev(v, 15)
-        ip.res(f'{name:<16}')
-        ip.txt(f'{d.types[v]:<8}{d.formats.get(v, ""):<11}{(d.vallab.get(v, "") or "")[:10]:<11}{d.varlab.get(v, "")}\n')
-    ip.txt('-' * 79 + '\n')
-    sb = ' '.join(d.sortedby)
-    ip.txt(f'Sorted by: {sb}\n')
-    ip.set_r(scalars={'N': d.n, 'k': len(d.vars)})
+        # the data label starts in column 47 and wraps (continuation lines in column 49)
+        lab = _desc_wrap(d.label, 33, 31) if d.label else []
+        # (Stata pads these two lines to column 46 even without data label or time stamp)
+        ip.txt(f' Observations: {comma_int(d.n):>13}' + ' ' * 18 + (lab[0] if lab else '') + '\n')
+        for q in lab[1:]:
+            ip.txt(' ' * 48 + q + '\n')
+        ts = (getattr(d, 'timestamp', '') or '').strip()
+        ip.txt(f'    Variables: {len(d.vars):>13}' + ' ' * 18 + ts + '\n')
+        if not short and ('note0' in d.chars.get('_dta', {}) or d.notes):
+            ip.txt(' ' * 46 + '(_dta has notes)\n')
+    if not short:
+        if not p.body.strip():
+            ip.txt('-' * 79 + '\n')
+        else:
+            ip.txt('\n')
+        ip.txt('Variable      Storage   Display    Value\n')
+        ip.txt('    name         type    format    label      Variable label\n')
+        ip.txt('-' * 79 + '\n')
+        _desc_var_lines(ip, d, vars_)
+    if not p.body.strip() or short:
+        if not short:
+            ip.txt('-' * 79 + '\n')
+        sb = '  '.join(d.sortedby)
+        ip.txt(f'Sorted by: {sb}\n')
+        if changed:
+            ip.txt('     Note: Dataset has changed since last saved.\n')
+    full = not p.body.strip() or short
+    ip.set_r(scalars={'changed': 1 if changed else 0, 'width': _dta_width(d), 'k': len(d.vars), 'N': d.n},
+             macros={'datalabel': d.label} if (d.label and full) else None)
 
 
 @command('count')
@@ -1289,7 +1436,7 @@ def cmd_count(ip, cmd, rest, by):
             sel = gid == g
             first = np.flatnonzero(sel)[0]
             hdr = ', '.join(f'{v} = {_valtxt(ip.data, v, ip.data.cols[v][first])}' for v in by)
-            ip.txt('-' * 79 + f'\n-> {hdr}\n')
+            ip.txt(('\n' if g == 0 else '') + '-' * (ip.linesize or 80) + f'\n-> {hdr}\n')
             ip.res(f'  {comma_int(int(m[sel].sum()))}\n')
     n = int(m.sum())
     if not by:
@@ -1330,12 +1477,25 @@ def cmd_list(ip, cmd, rest, by):
                     vals.append(fmt_num(x, f).strip())
         w = max([len(abbrev(v, 8))] + [len(s) for s in vals]) if vals else len(v)
         w = min(w, 32)
-        cols.append((abbrev(v, max(8, min(w, 12))), vals, w, d.isstr(v)))
+        cols.append((abbrev(v, max(8, min(w, 12))), vals, w,
+                     d.isstr(v) and str(d.formats.get(v, '')).startswith('%-')))
     if not idx.size:
         return
     total = sum(c[2] + 3 for c in cols) - 1
+    noobs = p.opts.has('noobs')
     width = max(len(str(idx[-1] + 1)), 3) + 1
-    pad = ' ' * (width + 1)
+    pad = '  ' if noobs else ' ' * (width + 1)
+    if p.opts.has('clean'):
+        # Stata: the boxed layout with the frame removed ("|" -> " ", no rules)
+        def row(cells):
+            return ''.join((' ' + (v[:c[2]].ljust(c[2]) if c[3] else v[:c[2]].rjust(c[2])) + ' '
+                            + ('' if k == len(cols) - 1 else ' ')) for k, (v, c) in enumerate(zip(cells, cols))).rstrip().ljust(total)
+        ip.txt('\n' + pad + ' ' + row([c[0] for c in cols]) + ' \n')
+        for r, i in enumerate(idx):
+            ip.txt(pad + ' ' if noobs else f'{str(i + 1) + ".":>{width}}  ')
+            ip.res(row([c[1][r] for c in cols]))
+            ip.txt(' \n')
+        return
     ip.txt('\n' + pad + '+' + '-' * total + '+\n')
     ip.txt(pad + '|' + ''.join((' ' + (c[0][:c[2]].ljust(c[2]) if c[3] else c[0][:c[2]].rjust(c[2])) + ' ' + ('' if k == len(cols) - 1 else ' ')) for k, c in enumerate(cols)).rstrip().ljust(total) + '|\n')
     ip.txt(pad + '|' + '-' * total + '|\n')
@@ -1349,7 +1509,7 @@ def cmd_list(ip, cmd, rest, by):
         elif r and r % 5 == 0 and not p.opts.has('separator') and not p.opts.has('sep'):
             ip.txt(pad + '|' + '-' * total + '|\n')
         line = ''.join((' ' + (c[1][r][:c[2]].ljust(c[2]) if c[3] else c[1][r][:c[2]].rjust(c[2])) + ' ' + ('' if k == len(cols) - 1 else ' ')) for k, c in enumerate(cols))
-        ip.txt(f'{str(i + 1) + ".":>{width}} |')
+        ip.txt(pad + '|' if noobs else f'{str(i + 1) + ".":>{width}} |')
         ip.res(line.rstrip().ljust(total))
         ip.txt('|\n')
     ip.txt(pad + '+' + '-' * total + '+\n')
@@ -1462,23 +1622,28 @@ def cmd_misstable(ip, cmd, rest, by):
 def cmd_xtset(ip, cmd, rest, by):
     p = parse_command(rest)
     d = ip.data
+    if p.opts.has('clear') or p.body.strip() == 'clear':
+        d.ts = None
+        return
     toks = p.body.split()
     if not toks:
         if not d.ts:
-            raise StataError('panel variable not set; use xtset varname ...', 459)
+            if cmd == 'xtset':
+                raise StataError('panel variable not set; use xtset varname ...', 459)
+            raise StataError('time variable not set, use tsset varname ...', 111)
         toks = [x for x in (d.ts.get('panel'), d.ts.get('time')) if x]
-    if p.body.strip() == 'clear':
-        d.ts = None
-        return
     toks = d.expand_varlist(toks)
     if cmd == 'xtset' or len(toks) == 2:
         panel = toks[0]
         time = toks[1] if len(toks) > 1 else None
     else:
         panel, time = None, toks[0]
-    d.ts = {'panel': panel, 'time': time, 'delta': float(p.opts.get('delta') or 1)}
+    delta = float(p.opts.get('delta') or 1)
+    d.ts = {'panel': panel, 'time': time, 'delta': delta}
     keys = ([panel] if panel else []) + ([time] if time else [])
     d.sort(keys)
+    sc, mc = {}, {}
+    bal = None
     if panel:
         pv = d.cols[panel]
         groups = np.unique(pv[~np.isnan(pv)])
@@ -1494,17 +1659,39 @@ def cmd_xtset(ip, cmd, rest, by):
         ip.txt(f'\nPanel variable: ')
         ip.res(f'{panel} ({bal})\n')
     if time:
-        tv = d.cols[time]
+        tv = np.asarray(d.cols[time], dtype=float)
         ok = tv[~np.isnan(tv)]
-        ip.txt(f' Time variable: ' if panel else '\nTime variable: ')
-        ip.res(f'{time}, {g_fmt(ok.min())} to {g_fmt(ok.max())}')
-        gaps = False
+        # gaps: consecutive observations (within a panel) more than delta apart
+        same = np.ones(max(d.n - 1, 0), dtype=bool)
         if panel:
-            gaps = False
-        ip.res(('\n' if not gaps else ', but with gaps\n'))
+            pv = np.asarray(d.cols[panel], dtype=float)
+            same = pv[1:] == pv[:-1]
+        with np.errstate(invalid='ignore'):
+            step = tv[1:] - tv[:-1]
+        ngaps = int(np.sum(same & ~np.isnan(step) & (step > delta + 1e-9 * abs(delta))))
+        ip.txt(f' Time variable: ' if panel else '\nTime variable: ')
+        tf = str(d.formats.get(time, ''))
+        if tf.startswith('%t') or tf.startswith('%-t'):
+            tmins, tmaxs = fmt_num(ok.min(), tf).strip(), fmt_num(ok.max(), tf).strip()
+        else:
+            tmins, tmaxs = g_fmt(ok.min()), g_fmt(ok.max())
+        ip.res(f'{time}, {tmins} to {tmaxs}')
+        ip.res('\n' if ngaps == 0 else (', but with a gap\n' if ngaps == 1 else ', but with gaps\n'))
         ip.txt(f'         Delta: ' if panel else '        Delta: ')
-        ip.res('1 unit\n')
-    ip.set_r(macros={'panelvar': panel or '', 'timevar': time or ''})
+        uc = tf.lstrip('%-0123456789')[1:2] if 't' in tf[:4] else ''
+        unit_ = {'d': 'day', 'w': 'week', 'm': 'month', 'q': 'quarter', 'h': 'halfyear', 'y': 'year',
+                 'c': 'millisecond'}.get(uc, 'unit')
+        tds = f'{g_fmt(delta)} {unit_}{"s" if delta != 1 else ""}'
+        ip.res(tds + '\n')
+        sc = {'tdelta': delta, 'tmax': float(ok.max()), 'tmin': float(ok.min()), 'gaps': 1 if ngaps else 0}
+        mc = {'timevar': time, 'unit1': uc or '.', 'tsfmt': tf, 'tdeltas': tds, 'tmaxs': tmaxs, 'tmins': tmins}
+    if panel:
+        pv = np.asarray(d.cols[panel], dtype=float)
+        okp = pv[~np.isnan(pv)]
+        sc.update({'imax': float(okp.max()), 'imin': float(okp.min())})
+        mc = dict({'panelvar': panel}, **mc)
+        mc['balanced'] = bal
+    ip.set_r(scalars=sc, macros=mc)
 
 
 @command('svmat')
@@ -1736,6 +1923,9 @@ def _reshape_report(ip, a, b, n0, n1, k0, k1, nj, jname, lines, wide=False):
 
 def do_input(ip, spec, rows):
     import shlex
+    # type(v1 v2 ...) applies one storage type to a group: input int year double(a b c)
+    spec = re.sub(r'\b(byte|int|long|float|double|str\d+|strL)\s*\(([^)]*)\)',
+                  lambda m: ' '.join(f'{m.group(1)} {v}' for v in m.group(2).split()), spec)
     toks = spec.replace(',', ' ').split()
     specs, typ = [], 'float'
     for t in toks:
@@ -1747,8 +1937,10 @@ def do_input(ip, spec, rows):
         specs.append((t, typ))
         typ = 'float'
     d = ip.data
-    if d.vars and d.n:
-        raise StataError('input: adding to existing data is not supported; use clear first', 110)
+    if d.vars and (d.n or not specs):
+        # data in memory: new variables for the existing observations, or (no varlist) new observations
+        from .cmds_datamgmt import input_existing
+        return input_existing(ip, specs, rows)
     vals = [[] for _ in specs]
     for r in rows:
         if not r.strip():

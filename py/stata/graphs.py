@@ -1009,27 +1009,119 @@ def cmd_histogram(ip, cmd, rest, by):
 
 
 def _standalone_kdensity(ip, rest):
+    """kdensity varname [fweight|aweight] [if] [in] [, n() generate() at() bwidth() kernel() nograph normal]."""
     p = parse_command(rest)
     d = ip.data
     v = d.resolve(split_top(p.body)[0])
-    x = d.cols[v][ip.mark(p)]
-    gx, gy = kdensity(x)
+    mask = ip.mark(p)
+    x = np.asarray(d.cols[v], float)
+    w = None
+    if p.weight:
+        from .estim import get_weights
+        wv, _wt = get_weights(ip, p, d)
+        mask = mask & ~np.isnan(wv)
+        w = wv
+    mask = mask & ~np.isnan(x)
+    xs = x[mask]
+    ws = w[mask] if w is not None else None
+    if p.weight and p.weight[0] == 'fweight':
+        # frequency weights: the same estimate as on the expanded data
+        xe = np.repeat(xs, ws.astype(int))
+        ws_e = None
+    else:
+        xe, ws_e = xs, ws
+    nn = p.opts.get('n')
+    gen = p.opts.get('generate', 3)
+    at = p.opts.get('at')
+    nobs = len(xe)
+    if at:
+        grid = np.asarray(d.cols[d.resolve(at.strip())], float)
+        grid_ok = ~np.isnan(grid)
+    else:
+        npts = int(float(nn)) if nn else min(nobs, 50)
+        grid = None
+    bwo = p.opts.get('bwidth', 2)
+    bw = float(bwo) if bwo else None
+    ko = (p.opts.get('kernel', 1) or 'epanechnikov').strip()
+    kern = 'gau' if ko.startswith('gau') else 'epan'
+    if bw is None:
+        sd = float(np.std(xe, ddof=1)) if ws_e is None else math.sqrt(np.cov(xe, aweights=ws_e))
+        q75, q25 = (np.quantile(xe, [0.75, 0.25]) if ws_e is None else
+                    (_wquant(xe, ws_e, 0.75), _wquant(xe, ws_e, 0.25)))
+        m = min(sd, (q75 - q25) / 1.349) if q75 > q25 else sd
+        bw = 0.9 * m / nobs ** 0.2
+        if bw <= 0:
+            bw = sd or 1
+    if grid is None:
+        # Stata's default grid runs from min - h to max + h
+        gpts = np.linspace(xe.min() - bw, xe.max() + bw, npts) if nobs else np.zeros(0)
+    else:
+        gpts = grid[grid_ok]
+    wn = (np.full(len(xe), 1.0 / len(xe)) if ws_e is None else ws_e / ws_e.sum()) if len(xe) else np.zeros(0)
+    dens = np.zeros(len(gpts))
+    for i0 in range(0, len(gpts), 200):
+        g = gpts[i0:i0 + 200]
+        u = (g[:, None] - xe[None, :]) / bw
+        if kern == 'gau':
+            K = np.exp(-0.5 * u * u) / math.sqrt(2 * math.pi)
+        else:
+            K = np.where(np.abs(u) < math.sqrt(5), 0.75 * (1 - u * u / 5) / math.sqrt(5), 0)
+        dens[i0:i0 + 200] = (K * wn[None, :]).sum(axis=1) / bw
+    if gen:
+        names = gen.replace(',', ' ').split()
+        if at:
+            if len(names) != 1:
+                raise StataError('generate() requires one new variable name with at()', 198)
+            dn = names[0]
+            col = np.full(d.n, np.nan)
+            col[np.flatnonzero(grid_ok)] = dens
+            d.add_var(dn, col, 'double')
+        else:
+            if len(names) != 2:
+                raise StataError('generate() requires two new variable names', 198)
+            if len(gpts) > d.n:
+                d.set_obs(len(gpts))
+            for nm, vals in ((names[0], gpts), (names[1], dens)):
+                if nm in d.cols:
+                    raise StataError(f'variable {nm} already defined', 110)
+                col = np.full(d.n, np.nan)
+                col[:len(vals)] = vals
+                _kd_newvar(d, nm, col)
+    ip.set_r(scalars={'bwidth': bw, 'n': len(gpts)}, macros={'kernel': 'gaussian' if kern == 'gau' else 'epanechnikov'})
+    if p.opts.has('nograph', 4):
+        return
     fig = Figure(ip)
-    fig.ax.plot(gx, gy, color=stata_color('navy'), lw=1.6)
+    fig.ax.plot(gpts, dens, color=stata_color('navy'), lw=1.6)
     if p.opts.has('normal', 3):
-        xx = x[~np.isnan(x)]
-        fig.ax.plot(gx, sps.norm.pdf(gx, xx.mean(), xx.std(ddof=1)), color=stata_color('maroon'), lw=1.2)
+        fig.ax.plot(gpts, sps.norm.pdf(gpts, xe.mean(), xe.std(ddof=1)), color=stata_color('maroon'), lw=1.2)
     fig.set_default_titles(title='Kernel density estimate', xtitle=d.varlab.get(v, v), ytitle='Density')
     apply_global_options(fig, p.opts)
     finish_graph(ip, fig, p.opts)
 
 
+def _wquant(x, w, q):
+    o = np.argsort(x)
+    xs, ws = x[o], w[o]
+    c = np.cumsum(ws) / ws.sum()
+    return float(xs[min(np.searchsorted(c, q), len(xs) - 1)])
+
+
+def _kd_newvar(d, nm, col):
+    d.add_var(nm, col, 'double')
+
+
 # ---------------------------------------------------------------- graph command family
+GRAPH_SUBS = {}   # extra "graph <sub>" handlers registered by other modules: sub -> fn(ip, body)
+
+
 @command('graph', 'gr')
 def cmd_graph(ip, cmd, rest, by):
     r = rest.strip()
     sub = r.split()[0] if r.split() else ''
     body = r[len(sub):].strip()
+    m_ = re.match(r'^([A-Za-z]+)', r)
+    if m_ and m_.group(1) in GRAPH_SUBS:
+        return GRAPH_SUBS[m_.group(1)](ip, r[m_.end():].strip())
     if sub in ('twoway', 'tw'):
         return cmd_twoway(ip, 'twoway', body, by)
     if sub == 'export':
@@ -1072,9 +1164,12 @@ def _graph_export(ip, body):
     mfig = figs.get(nm)
     if mfig is None:
         raise StataError('no graph in memory', 693)
-    if os.path.exists(path) and not p.opts.has('replace'):
+    existed = os.path.exists(path)
+    if existed and not p.opts.has('replace'):
         raise StataError(f'file {fn} already exists', 602)
     ext = os.path.splitext(path)[1].lower().lstrip('.') or 'png'
+    if p.opts.has('replace') and not existed and ext != 'pdf':
+        ip.txt(f'(file {fn} not found)\n')       # Stata 19 says so for every format but PDF
     w = p.opts.get('width')
     dpi = 110
     if w:
@@ -1084,7 +1179,7 @@ def _graph_export(ip, body):
                      facecolor=mfig.get_facecolor())
     else:
         mfig.savefig(path + '.png', format='png', dpi=dpi)
-    ip.txt(f'file {fn} saved as {ext.upper()} format\n')
+    ip.txt(f'file {fn} written in PNG format\n' if ext == 'png' else f'file {fn} saved as {ext.upper()} format\n')
 
 
 def _graph_combine(ip, body):

@@ -98,10 +98,15 @@ def cmd_program(ip, cmd, rest, by):
 
 @command('mata')
 def cmd_mata(ip, cmd, rest, by):
-    r = rest.strip().lstrip(':').strip()
-    if r in ('', 'mata clear', 'clear') or r.startswith('mata clear') or r.startswith('mata set'):
+    r = rest.strip()
+    if r.startswith(':'):
+        r = r[1:].strip()
+    elif r:
+        r = 'mata ' + r          # mata clear, mata describe, ...
+    if not r:
         return
-    raise StataError(MATA_MSG, 3000)
+    from .mata import run_line
+    run_line(ip, r)
 
 
 @command('exit')
@@ -334,6 +339,14 @@ def cmd_syntax(ip, cmd, rest, by):
             L[hit['name']] = ' '.join(vl)
         elif typ == 'passthru':
             L[hit['name']] = f'{uname}({uarg})'
+        elif typ == 'string' and 'asis' not in hit['arg'].lower():
+            # Stata strips one layer of enclosing quotes from a string() option (unless asis)
+            a_ = uarg.strip()
+            if len(a_) >= 2 and a_[0] == '"' and a_[-1] == '"' and a_.count('"') == 2:
+                a_ = a_[1:-1]
+            elif a_.startswith('`"') and a_.endswith('"\''):
+                a_ = a_[2:-2]
+            L[hit['name']] = a_
         else:
             L[hit['name']] = uarg
     if star:

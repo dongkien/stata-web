@@ -1657,6 +1657,9 @@ def cmd_drawnorm(ip, cmd, rest, by):
             raise StataError(f'{what}({cov or corr}) is not positive semidefinite', 506)
         try:
             P = np.linalg.cholesky(C)
+            if not np.all(np.isfinite(P)):
+                # Pyodide's numpy returns NaN instead of raising for a singular matrix
+                raise np.linalg.LinAlgError
         except np.linalg.LinAlgError:
             P = L @ np.diag(np.sqrt(np.maximum(ev, 0)))
     M = np.zeros(k)
@@ -1702,10 +1705,9 @@ def _anova_terms(d, body, contvars):
             raise StataError('nested terms (|) are not supported', 198)
         if '##' in t:
             comps = [comp(c) for c in t.split('##')]
-            from itertools import combinations
-            for r in range(1, len(comps) + 1):
-                for cmb in combinations(comps, r):
-                    terms.append(tuple(cmb))
+            # Stata order: a, b, a#b, c, a#c, b#c, a#b#c (binary counting over the components)
+            for code in range(1, 2 ** len(comps)):
+                terms.append(tuple(comps[j] for j in range(len(comps)) if code >> j & 1))
         else:
             terms.append(tuple(comp(c) for c in t.split('#')))
     seen, out = set(), []
@@ -1736,6 +1738,84 @@ def _rss_rank(X, y):
     b, _, rk, _ = np.linalg.lstsq(X, y, rcond=None)
     r = y - X @ b
     return float(r @ r), int(np.linalg.matrix_rank(X))
+
+
+def _overparam_cols(d, mask, t, levels):
+    """Columns of term t in the over-parameterised design: every level / every cell (empty cells kept),
+    first variable varying slowest, continuous components multiplied in."""
+    N = int(mask.sum())
+    B = np.ones((N, 1))
+    for c in t:
+        x = d.cols[c[1]][mask].astype(float)
+        if c[0] == 'i':
+            Mx = np.column_stack([(x == l).astype(float) for l in levels[c[1]]])
+        else:
+            Mx = x.reshape(-1, 1)
+        B = np.einsum('ni,nj->nij', B, Mx).reshape(N, -1)
+    return B
+
+
+def _g2_hermite(A):
+    """g2-inverse of a symmetric psd matrix by sweeping the columns in order, and the Hermite form G A."""
+    k = A.shape[0]
+    scale = np.sqrt(np.maximum(np.diag(A), 1e-300))
+    As = A / np.outer(scale, scale)
+    piv = []
+    for j in range(k):
+        if As[j, j] <= 1e-12:
+            continue
+        if piv:
+            sub = As[np.ix_(piv, piv)]
+            r = As[j, j] - As[j, piv] @ np.linalg.solve(sub, As[piv, j])
+        else:
+            r = As[j, j]
+        if r > 1e-9 * As[j, j]:
+            piv.append(j)
+    G = np.zeros((k, k))
+    if piv:
+        G[np.ix_(piv, piv)] = np.linalg.inv(As[np.ix_(piv, piv)])
+    G = G / np.outer(scale, scale)
+    return G, G @ A
+
+
+def _type3_ss(blocks, terms, X, y):
+    """Partial (type III) SS of each term, as Stata's anova: Hermite-form estimable functions of the term,
+    made orthogonal to those of every term that contains it."""
+    XtX = X.T @ X
+    G, H = _g2_hermite(XtX)
+    b = G @ (X.T @ y)
+    idx, c0 = [], 1
+    for B in blocks:
+        idx.append(list(range(c0, c0 + B.shape[1])))
+        c0 += B.shape[1]
+    out = []
+    sets = [set(c[1] for c in t) for t in terms]
+    for k, t in enumerate(terms):
+        HF = H[idx[k]]
+        HF = HF[np.abs(HF).max(axis=1) > 1e-10] if HF.size else HF
+        cont = [j for j in range(len(terms)) if j != k and sets[k] < sets[j]]
+        HC = H[sum((idx[j] for j in cont), [])] if cont else np.zeros((0, X.shape[1]))
+        if HC.shape[0]:
+            HC = HC[np.abs(HC).max(axis=1) > 1e-10]
+        L = HF
+        if HC.shape[0] and L.shape[0]:
+            _, S_, Vt = np.linalg.svd(HC, full_matrices=False)
+            r_ = int(np.sum(S_ > 1e-9 * S_[0])) if S_.size else 0
+            V = Vt[:r_]
+            L = L - (L @ V.T) @ V
+        if L.shape[0] == 0:
+            out.append((0.0, 0))
+            continue
+        _, S_, Vt = np.linalg.svd(L, full_matrices=False)
+        r_ = int(np.sum(S_ > 1e-8 * S_[0])) if S_.size and S_[0] > 0 else 0
+        if r_ == 0:
+            out.append((0.0, 0))
+            continue
+        L = Vt[:r_]
+        Lb = L @ b
+        M = L @ G @ L.T
+        out.append((float(Lb @ np.linalg.pinv(M) @ Lb), r_))
+    return out
 
 
 @command('anova')
@@ -1805,10 +1885,14 @@ def cmd_anova(ip, cmd, rest, by):
                 tss_.append((prev_rss - r_, k_ - prev_rk))
                 prev_rss, prev_rk = r_, k_
         else:
-            for k in range(len(blocks)):
-                Xr = np.hstack([one] + [b for j, b in enumerate(blocks) if j != k])
-                r_, k_ = _rss_rank(Xr, y)
-                tss_.append((r_ - rss, rk - k_))
+            levels = {}
+            for t in terms:
+                for c in t:
+                    if c[0] == 'i' and c[1] not in levels:
+                        levels[c[1]] = sorted(np.unique(d.cols[c[1]][mask]).tolist())
+            oblocks = [_overparam_cols(d, mask, t, levels) for t in terms]
+            Xo = np.hstack([one] + oblocks)
+            tss_ = _type3_ss(oblocks, terms, Xo, y)
         F = (mss / df_m) / mse if df_m > 0 and mse > 0 else np.nan
         r2 = mss / tss if tss > 0 else np.nan
         r2a = 1 - (1 - r2) * (N - 1) / df_r if df_r > 0 else np.nan
@@ -1846,12 +1930,13 @@ def cmd_anova(ip, cmd, rest, by):
             ip_.txt('    Adj R-squared = ')
             ip_.res(f'{_f(r2a, 7, 4)}\n\n')
             ip_.txt(f'{"Source":>24} | {"Seq. SS" if seq else "Partial SS":>10}         df         MS        F    Prob>F\n')
-            ip_.txt(' ' * 14 + '-' * 11 + '+' + '-' * 52 + '\n')
+            dw = min(24, max([10] + [len(nm) for nm in tnames]) + 1)
+            ip_.txt(' ' * (25 - dw) + '-' * dw + '+' + '-' * 52 + '\n')
 
             def row(name, ss, dfk, withF=True):
                 ip_.txt(f'{abbrev(name, 24):>24} |')
                 ms = ss / dfk if dfk > 0 else np.nan
-                out = f'{g_fmt(ss, 10):>11}{dfk:>11}{g_fmt(ms, 10):>12}'
+                out = f'{g_fmt(ss, 10):>11}{comma_int(dfk):>11}{g_fmt(ms, 10):>12}'
                 if withF:
                     Fk = ms / mse if mse > 0 else np.nan
                     pk = sps.f.sf(Fk, dfk, df_r) if Fk == Fk else np.nan
@@ -1865,7 +1950,7 @@ def cmd_anova(ip, cmd, rest, by):
                 row(nm, ss, dfk)
             ip_.txt(' ' * 24 + ' |\n')
             row('Residual', rss, df_r, False)
-            ip_.txt(' ' * 14 + '-' * 11 + '+' + '-' * 52 + '\n')
+            ip_.txt(' ' * (25 - dw) + '-' * dw + '+' + '-' * 52 + '\n')
             row('Total', tss, N - 1, False)
         # regression parameterisation for e(b), e(V) and -regress- replay
         est = None
