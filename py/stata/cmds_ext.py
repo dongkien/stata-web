@@ -194,6 +194,48 @@ def cmd_tsfill(ip, cmd, rest, by):
     d.sort([x for x in (panel, tvar) if x])
 
 
+@command('tsappend')
+def cmd_tsappend(ip, cmd, rest, by):
+    """tsappend, add(#) | last(date) tsfmt(string) [panel-aware]."""
+    from . import expr as E
+    p = parse_command(rest)
+    d = ip.data
+    if not d.ts or not d.ts.get('time'):
+        raise StataError('time variable not set, use tsset varname ...', 111)
+    panel, tvar = d.ts.get('panel'), d.ts['time']
+    delta = d.ts.get('delta', 1) or 1
+    addo, last = p.opts.get('add'), p.opts.get('last')
+    if bool(addo) == bool(last):
+        raise StataError('must specify either add() or last()', 198)
+    if last:
+        fmt = (p.opts.get('tsfmt') or '').strip()
+        if not fmt:
+            raise StataError('tsfmt() required with last()', 198)
+        tlast = E.eval_expr('%s(%s)' % (fmt, last.strip()), E.Ctx(ip))
+        tlast = float(np.asarray(tlast).ravel()[0]) if np.ndim(tlast) else float(tlast)
+    t = d.cols[tvar].astype(float)
+    g = d.cols[panel].astype(float) if panel else np.zeros(d.n)
+    ok = ~np.isnan(t) & ~np.isnan(g)
+    add = []
+    for gg in sorted(set(g[ok].tolist())):
+        tmax = t[ok & (g == gg)].max()
+        if addo:
+            k = int(float(addo))
+            new = [tmax + delta * (i + 1) for i in range(k)]
+        else:
+            new = list(np.arange(tmax + delta, tlast + delta / 2, delta))
+        add += [(gg, float(x)) for x in new]
+    if not add:
+        return
+    n0 = d.n
+    _append_rows(d, len(add))
+    for k, (gg, tt) in enumerate(add):
+        if panel:
+            d.cols[panel][n0 + k] = gg
+        d.cols[tvar][n0 + k] = tt
+    d.sort([x for x in (panel, tvar) if x])
+
+
 def _append_rows(d, k):
     """Append k empty (missing) observations."""
     for v in d.vars:

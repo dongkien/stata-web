@@ -339,6 +339,13 @@ FUNCS.update({
     'ibeta': _vec(lambda a, b, x: float(sps.beta.cdf(x, a, b))),
     'betaden': _vec(lambda a, b, x: float(sps.beta.pdf(x, a, b))),
     'gammap': _vec(lambda a, x: float(sps.gamma.cdf(x, a))),
+    'gammaptail': _vec(lambda a, x: float(sps.gamma.sf(x, a))),
+    'invgammap': _vec(lambda a, p: float(sps.gamma.ppf(p, a))),
+    'invgammaptail': _vec(lambda a, p: float(sps.gamma.isf(p, a))),
+    # gammaden(a, b, g, x): shape a, scale b, location g (0 below g)
+    'gammaden': _vec(lambda *v: float(sps.gamma.pdf(v[-1], v[0], loc=v[2], scale=v[1])) if len(v) == 4
+                     else float(sps.gamma.pdf(v[1], v[0]))),
+    'lngammaden': _vec(lambda a, b, g, x: float(sps.gamma.logpdf(x, a, loc=g, scale=b))),
     'exponential': _vec(lambda b, x: float(1 - math.exp(-x / b))),
     'invbinomial': _vec(lambda n, k, p: float('nan')),
 })

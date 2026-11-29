@@ -470,6 +470,11 @@ def cmd_gsort(ip, cmd, rest, by):
             from scipy.stats import rankdata
             r = rankdata([str(x) for x in a], method='dense').astype(float)
         else:
+            # missing values sort last, also in a descending ordering (unless mfirst)
+            if desc:
+                r = np.where(np.isnan(a), -np.inf if p.opts.has('mfirst') else np.inf, -a)
+                arrays.append(r)
+                continue
             r = np.where(np.isnan(a), np.inf, a)
         arrays.append(-r if desc else r)
     idx = np.lexsort(arrays)
@@ -862,7 +867,7 @@ def _stata_name(raw, used, k, case):
     return nm
 
 
-def _frame_to_data(ip, df, names_from, case, allstring=False, strcols=()):
+def _frame_to_data(ip, df, names_from, case, allstring=False, strcols=(), realtype='double'):
     """strcols: 0-based column positions kept as strings (import delimited, stringcols(numlist))."""
     import pandas as pd
     d = Data()
@@ -886,7 +891,7 @@ def _frame_to_data(ip, df, names_from, case, allstring=False, strcols=()):
                 t = 'byte' if (mx <= 100 and mn >= -127) else ('int' if (mx <= 32740 and mn >= -32767) else
                                                                ('long' if abs(mx) < 2.1e9 and abs(mn) < 2.1e9 else 'double'))
             else:
-                t = 'double'
+                t = realtype     # import delimited: float unless asdouble (Stata 19)
             d.add_var(nm, a, t)
         if good and str(raw) != nm:
             d.varlab[nm] = str(raw)[:80]
@@ -976,7 +981,8 @@ def cmd_import(ip, cmd, rest, by):
         if sc and sc != '_all':
             # stringcols(3) / stringcols(1 3/5): 1-based column numbers (previously ignored)
             strcols = {int(x) - 1 for x in parse_numlist(sc)}
-        d = _frame_to_data(ip, df, names, case, allstring=sc == '_all', strcols=strcols)
+        d = _frame_to_data(ip, df, names, case, allstring=sc == '_all', strcols=strcols,
+                           realtype='double' if o.has('asdouble') else 'float')
     else:
         raise StataError(f'import {kind} not supported', 198)
     if ip.data.n and not o.has('clear') and False:
@@ -1070,6 +1076,30 @@ def cmd_merge(ip, cmd, rest, by):
     for k in keys:
         if k not in u.cols:
             raise StataError(f'variable {k} not found in using data', 111)
+    # key variables take the wider storage type of master and using, as Stata says
+    rank = {'byte': 0, 'int': 1, 'long': 2, 'float': 3, 'double': 4}
+    newtypes = {}
+    for k in keys:
+        tm, tu = d.types[k], u.types[k]
+        if tm == tu:
+            continue
+        if tm in rank and tu in rank:
+            if rank[tu] > rank[tm]:
+                nt = 'double' if {tm, tu} == {'long', 'float'} else tu
+            elif {tm, tu} == {'long', 'float'}:
+                nt = 'double'
+            else:
+                continue
+        elif tm.startswith('str') and tu.startswith('str'):
+            wm = 2045 if tm == 'strL' else int(tm[3:])
+            wu = 2045 if tu == 'strL' else int(tu[3:])
+            if wu <= wm:
+                continue
+            nt = tu
+        else:
+            continue
+        newtypes[k] = nt
+        ip.txt(f"(variable {k} was {tm}, now {nt} to accommodate using data's values)\n")
 
     def keytuples(dd):
         return [tuple((dd.cols[k][i] if dd.isstr(k) else float(dd.cols[k][i])) for k in keys) for i in range(dd.n)]
@@ -1136,7 +1166,7 @@ def cmd_merge(ip, cmd, rest, by):
                     vals[k] = ucol[ru[k]]
         nd.vars.append(v)
         nd.cols[v] = vals
-        nd.types[v] = d.types[v]
+        nd.types[v] = newtypes.get(v, d.types[v])
         nd.formats[v] = d.formats[v]
         if v in d.varlab:
             nd.varlab[v] = d.varlab[v]
@@ -1177,7 +1207,8 @@ def cmd_merge(ip, cmd, rest, by):
         nd.labels['_merge'] = {1.0: 'Master only (1)', 2.0: 'Using only (2)', 3.0: 'Matched (3)'}
         nd.vallab[gname] = '_merge'
     ip.data = nd
-    n1, n2, n3 = int((merge == 1).sum()), int((merge == 2).sum()), int((merge == 3).sum())
+    # the report counts the observations kept (keep() applied), as Stata does
+    n1, n2, n3 = int((mg == 1).sum()), int((mg == 2).sum()), int((mg == 3).sum())
     if not p.opts.has('noreport'):
         ip.txt('\n    Result                      Number of obs\n')
         ip.txt('    -----------------------------------------\n')
@@ -1269,6 +1300,8 @@ def cmd_collapse(ip, cmd, rest, by):
             nd.add_var(v, np.array(vals, dtype=object), d.types[v])
         else:
             nd.add_var(v, np.array([np.nan if x == np.inf else x for x in vals], dtype=float), d.types[v])
+        if v in d.formats:
+            nd.formats[v] = d.formats[v]
         if v in d.varlab:
             nd.varlab[v] = d.varlab[v]
         if v in d.vallab:
@@ -1317,6 +1350,8 @@ def cmd_collapse(ip, cmd, rest, by):
         if stat == 'mean' and d.types.get(src) != 'double':
             t = 'float'
         nd.add_var(nn, out, t)
+        if stat not in ('count',) and src in d.formats and not d.isstr(src):
+            nd.formats[nn] = d.formats[src]      # Stata's collapse keeps the display format
         lab = d.varlab.get(src, src)
         nd.varlab[nn] = f'({stat}) {lab}' if nn != src or stat != 'mean' else f'(mean) {lab}'
     nd.labels = dict(d.labels)
@@ -1697,17 +1732,25 @@ def cmd_xtset(ip, cmd, rest, by):
 @command('svmat')
 def cmd_svmat(ip, cmd, rest, by):
     p = parse_command(rest)
-    M = ip.get_matrix(p.body.split()[-1].strip())
+    mname = p.body.split()[-1].strip()
+    M = ip.get_matrix(mname)
     d = ip.data
-    names_opt = p.opts.get('names') or 'col'
+    # Stata: without names() the variables are matname1, matname2, ...
+    names_opt = p.opts.get('names') or mname
     r, c = M.a.shape
     if d.n < r:
+        from .fmt import comma_int as _ci
+        ip.txt('number of observations will be reset to %s\n' % _ci(r))
+        ip.txt('Press any key to continue, or Break to abort\n')
+        ip.txt('Number of observations (_N) was %s, now %s.\n' % (_ci(d.n), _ci(r)))
         d.set_obs(r)
     for j in range(c):
         if names_opt == 'col':
             nm = M.colnames[j] if re.match(r'^[A-Za-z_]\w*$', M.colnames[j]) else f'c{j+1}'
         elif names_opt == 'eqcol':
             nm = M.colnames[j]
+        elif names_opt == 'matcol':
+            nm = re.sub(r'\W', '_', mname + M.colnames[j])
         else:
             nm = f'{names_opt}{j+1}'
         vals = np.full(d.n, np.nan)
@@ -1902,11 +1945,18 @@ def cmd_reshape(ip, cmd, rest, by):
         _reshape_report(ip, 'Long', 'Wide', oldn, nd.n, oldk, len(nd.vars), len(jvals), jname, lines, wide=True)
 
 
+def _reshape_abbrev(names):
+    # Stata lists at most three names: a b ... z
+    w = names.split()
+    return ' '.join(w[:2] + ['...', w[-1]]) if len(w) > 3 else names
+
+
 def _reshape_report(ip, a, b, n0, n1, k0, k1, nj, jname, lines, wide=False):
+    lines = [(_reshape_abbrev(l), _reshape_abbrev(r)) for l, r in lines]
     bar = '-' * 77 + '\n'
     ip.txt('\nData%s%s   ->   %s\n' % (' ' * (35 - len(a)), a, b) + bar)
-    ip.txt('Number of observations%s' % ''.rjust(0)); ip.res('%17s' % comma_int(n0)); ip.txt('   ->   '); ip.res('%-11s\n' % comma_int(n1))
-    ip.txt('Number of variables   '); ip.res('%17s' % comma_int(k0)); ip.txt('   ->   '); ip.res('%-11s\n' % comma_int(k1))
+    ip.txt('Number of observations%s' % ''.rjust(0)); ip.res('%17s' % comma_int(n0)); ip.txt('   ->   '); ip.res('%-12s\n' % comma_int(n1))
+    ip.txt('Number of variables   '); ip.res('%17s' % comma_int(k0)); ip.txt('   ->   '); ip.res('%-12s\n' % comma_int(k1))
     lab = 'j variable (%d values)' % nj
     if wide:
         ip.txt(lab.ljust(39 - len(jname))); ip.res(jname); ip.txt('   ->   (dropped)\n')

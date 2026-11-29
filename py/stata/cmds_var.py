@@ -12,6 +12,7 @@ Asymptotic standard errors of IRF/OIRF/FEVD use the delta method (Lutkepohl), co
 numerical Jacobian of the functions with respect to e(b) and vech(e(Sigma)).
 """
 import datetime
+import os
 import math
 import re
 
@@ -1389,6 +1390,82 @@ def _irf_touch(ip):
     st = _irf_state(ip)
     now = datetime.datetime.now()
     st.setdefault('dated', {})[st['active']] = f'{now.day} {now.strftime("%b %Y %H:%M")}'
+    try:
+        _irf_write(ip, st['active'])
+    except Exception:
+        pass
+
+
+_IRF_LABELS = {
+    'irfname': 'Names of IRF results', 'impulse': 'Impulse variable', 'response': 'Response variable',
+    'step': 'Step', 'irf': 'Impulse–response function', 'cirf': 'Cumulative IRF',
+    'oirf': 'Orthogonalized IRF', 'coirf': 'Cumulative orthogonalized IRF', 'sirf': 'Structural IRF',
+    'dm': 'Dynamic multipliers', 'cdm': 'Cumulative dynamic multipliers',
+    'fevd': 'Fraction of MSE due to impulse', 'sfevd': 'Structural fraction of MSE due to impulse',
+    'mse': 'SE of forecast of response variable',
+}
+_IRF_VAR_STATS = ['irf', 'cirf', 'oirf', 'coirf', 'sirf', 'dm', 'cdm', 'stdirf', 'stdcirf', 'stdoirf',
+                  'stdcoirf', 'stdsirf', 'stddm', 'stdcdm', 'fevd', 'sfevd', 'mse', 'stdfevd', 'stdsfevd']
+
+
+def _irf_write(ip, fn):
+    """Write the active irf file as the Stata dataset that `use file.irf' reads: for dsge,
+    irfname impulse response step irf stdirf (one row per irfname/impulse/response/step);
+    for var/vec, the full set of statistics (rows by step, response, impulse)."""
+    from .data import Data, write_dta
+    if not fn:
+        return
+    st = _irf_state(ip)
+    f = st['files'].get(fn, {})
+    rows = []          # (irfname, impulse, response, step, {stat: value})
+    is_dsge = all(r['model'] in ('dsge', 'dsgenl') for r in f.values()) and bool(f)
+    for nm, r in f.items():
+        order = r['order']
+        res = r['res']
+        if r['model'] in ('dsge', 'dsgenl'):
+            imps = sorted(r.get('impulses') or order)
+            for im in imps:
+                ii = order.index(im)
+                for rs in sorted(order):
+                    jj = order.index(rs)
+                    for h in range(r['step'] + 1):
+                        rows.append((nm, im, rs, h, {k: float(res[k][h, jj, ii]) for k in ('irf', 'stdirf') if k in res}))
+        else:
+            for h in range(r['step'] + 1):
+                for rs in order:
+                    jj = order.index(rs)
+                    for im in order:
+                        ii = order.index(im)
+                        vals = {}
+                        for k in _IRF_VAR_STATS:
+                            if k in res:
+                                vals[k] = float(res[k][h, jj, ii])
+                        rows.append((nm, im, rs, h, vals))
+    d = Data()
+    n = len(rows)
+    d.set_obs(n)
+    w = lambda i: max([1] + [len(t[i]) for t in rows])
+    if is_dsge:
+        d.add_var('irfname', [t[0] for t in rows], f'str{w(0)}', fmt='%9s', label=_IRF_LABELS['irfname'])
+        d.add_var('impulse', [t[1] for t in rows], f'str{w(1)}', fmt='%9s', label=_IRF_LABELS['impulse'])
+        d.add_var('response', [t[2] for t in rows], f'str{w(2)}', fmt='%9s', label=_IRF_LABELS['response'])
+        d.add_var('step', np.array([t[3] for t in rows], float), 'float', label='Step')
+        for k in ('irf', 'stdirf'):
+            d.add_var(k, np.array([t[4].get(k, np.nan) for t in rows], float), 'double', fmt='%10.0g',
+                      label=_IRF_LABELS.get(k, 'Standard error of ' + k[3:]))
+    else:
+        d.add_var('irfname', [t[0] for t in rows], 'str15', fmt='%15s', label=_IRF_LABELS['irfname'])
+        d.add_var('step', np.array([t[3] for t in rows], float), 'int', fmt='%10.0g', label='Step')
+        for k in _IRF_VAR_STATS:
+            lab = _IRF_LABELS.get(k) or ('Standard error of ' + k[3:])
+            d.add_var(k, np.array([t[4].get(k, np.nan) for t in rows], float), 'double', fmt='%10.0g', label=lab)
+        d.add_var('response', [t[2] for t in rows], f'str{w(2)}', fmt='%9s', label=_IRF_LABELS['response'])
+        d.add_var('impulse', [t[1] for t in rows], f'str{w(1)}', fmt='%9s', label=_IRF_LABELS['impulse'])
+    path = ip.path(fn)
+    dd = os.path.dirname(path)
+    if dd:
+        os.makedirs(dd, exist_ok=True)
+    write_dta(d, path)
 
 
 def _irf_fname(raw):

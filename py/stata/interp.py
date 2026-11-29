@@ -343,6 +343,9 @@ class Interp:
                         res.append(c)
                         i += 1
                         continue
+                    if '$' in name:
+                        # `=cond($NHANH, 10, 300)': globals inside are expanded first
+                        name = self._GLOB_RE.sub(lambda g: self.globals.get(g.group(1) or g.group(2), ''), name)
                     res.append(self._local_ref(name))
                     i = j + 1
                     changed = True
@@ -383,10 +386,12 @@ class Interp:
             old = self.locals.get(nm, '')
             self.locals[nm] = num_to_macro(self._macro_num(nm) + 1)
             return old
-        m = re.match(r'^([er])\((\w+)\)$', name)
+        m = re.match(r'^([erc])\((\w+)\)$', name)
         if m:
-            # `r(p1)' / `e(N)' expand to the stored result
+            # `r(p1)' / `e(N)' / `c(tmpdir)' expand to the stored result
             v = self.get_return(m.group(1), m.group(2))
+            if m.group(1) == 'c' and not isinstance(v, str) and v is E.MISS:
+                return ''
             return v if isinstance(v, str) else num_to_macro(v)
         return self.locals.get(name, '')
 
@@ -465,6 +470,59 @@ class Interp:
             finally:
                 self.out, self.quiet, self.noisy = old_out, old_q, old_n
             return txt[:-1] if txt.endswith('\n') else txt
+        m = re.match(r'^subinstr\s+(local|global)\s+(\S+)\s+(.*)$', s, re.S)
+        if m:
+            # local x : subinstr local|global name "from" "to" [, all word count(local|global c)]
+            kind, nm, tail = m.groups()
+            src = self.globals.get(nm, '') if kind == 'global' else self.locals.get(nm, '')
+            args, opts = tail, ''
+            toks = split_top(tail)
+            ci = None
+            depth = 0
+            i = 0
+            # find a top-level comma outside quotes
+            while i < len(tail):
+                c = tail[i]
+                if tail.startswith('`"', i):
+                    j = find_cq_end(tail, i)
+                    i = j if j > i else i + 2
+                    continue
+                if c == '"':
+                    j = tail.find('"', i + 1)
+                    i = (j + 1) if j >= 0 else len(tail)
+                    continue
+                if c == ',':
+                    ci = i
+                    break
+                i += 1
+            if ci is not None:
+                args, opts = tail[:ci], tail[ci + 1:]
+            toks = split_top(args.strip())
+            if len(toks) != 2:
+                raise StataError('invalid syntax', 198)
+            fr, to = unquote(toks[0]), unquote(toks[1])
+            allf = re.search(r'\ball\b', opts) is not None
+            wordf = re.search(r'\bword\b', opts) is not None
+            n = 0
+            if fr == '':
+                res = src
+            elif wordf:
+                parts = re.split(r'(\s+)', src)
+                for k, w in enumerate(parts):
+                    if w == fr and (allf or n == 0):
+                        parts[k] = to
+                        n += 1
+                res = ''.join(parts)
+            elif allf:
+                n = src.count(fr)
+                res = src.replace(fr, to)
+            else:
+                n = 1 if fr in src else 0
+                res = src.replace(fr, to, 1)
+            mc = re.search(r'\bcount\(\s*(local|global)\s+(\w+)\s*\)', opts)
+            if mc:
+                (self.globals if mc.group(1) == 'global' else self.locals)[mc.group(2)] = str(n)
+            return res
         raise StataError(f'extended macro function not supported: {s}', 198)
 
     # ---------------- returns
@@ -503,11 +561,16 @@ class Interp:
             'MP': 1.0, 'SE': 1.0, 'processors': 1.0, 'processors_lic': 1.0, 'processors_mach': 1.0,
             'processors_max': 1.0, 'bit': 64.0, 'machine_type': 'PC (64-bit x86-64)', 'byteorder': 'lohi',
             'username': 'user', 'hostname': 'stata-web', 'linesize': float(self.linesize),
-            'pwd': os.getcwd(), 'level': 95.0, 'seed': str(self.seed), 'filename': self.data.filename,
+            'pwd': os.getcwd(), 'tmpdir': '/tmp', 'level': 95.0, 'seed': str(self.seed), 'filename': self.data.filename,
             'maxvar': 5000.0, 'alpha': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'os': 'Unix', 'dirsep': '/',
             'mindouble': -8.9884656743e+307, 'maxdouble': 8.9884656743e+307, 'epsdouble': 2.220446e-16,
             'rc': float(self.rc), 'scheme': self.scheme, 'more': 'off', 'changed': 0.0,
         }
+        if raw == 'tmpdir':
+            try:
+                os.makedirs('/tmp', exist_ok=True)
+            except OSError:
+                pass
         if raw in vals:
             return vals[raw]
         return E.MISS
@@ -536,6 +599,9 @@ class Interp:
             name = name.split(':', 1)[1]
         if name in names:
             return name
+        if name.startswith('/') and name[1:] in names:
+            # _b[/sd(e.u)]: free parameter of the equation "/" (dsge, bayes)
+            return name[1:]
         canon = canon_coef(name)
         for n in names:
             if canon_coef(n) == canon:
@@ -762,15 +828,21 @@ class Interp:
         finally:
             self.echo = old
 
-    @staticmethod
-    def _wrap_echo(s):
-        if len(s) <= 79:
+    def wrap_width(self):
+        # Stata (batch) starts with linesize 79 and breaks long lines at the line size; the
+        # engine keeps 80 for its tables, so the default wraps at 79 and `set linesize #' at #
+        ls = int(getattr(self, 'linesize', 80) or 80)
+        return ls if getattr(self, 'linesize_set', False) else ls - 1
+
+    def _wrap_echo(self, s):
+        lim = max(self.wrap_width(), 20)
+        if len(s) <= lim:
             return s + '\n'
-        out = [s[:79]]
-        s = s[79:]
+        out = [s[:lim]]
+        s = s[lim:]
         while s:
-            out.append('> ' + s[:77])
-            s = s[77:]
+            out.append('> ' + s[:lim - 2])
+            s = s[lim - 2:]
         return '\n'.join(out) + '\n'
 
     def _echo_logical(self, line, first_prefix, strip_first=True):

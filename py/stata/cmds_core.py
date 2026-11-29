@@ -182,7 +182,7 @@ def _display_items(ip, s):
 
 def _wrap_display(ip, pieces):
     """Stata breaks a displayed line longer than linesize-1 and continues it with "> "."""
-    lim = max(int(ip.linesize) - 1, 20)
+    lim = max(ip.wrap_width(), 20)
     col = getattr(ip, '_disp_col', 0)
     out = []
     for st, t in pieces:
@@ -579,12 +579,13 @@ def cmd_set(ip, cmd, rest, by):
         ip.rng = np.random.default_rng(ip.seed)
     elif k == 'linesize':
         ip.linesize = int(v)
+        ip.linesize_set = True
     elif k == 'scheme':
         ip.scheme = v
     # everything else (more, maxvar, matsize, varabbrev, type...) silently accepted
 
 
-@command('version', 'clear', 'pause', 'sleep', 'discard', 'timer', 'mata', 'program', 'end',
+@command('version', 'clear', 'pause', 'sleep', 'discard', 'mata', 'program', 'end',
          'search', 'update', 'query', 'cls', 'window', 'adopath', 'sysdir', 'creturn', 'translate',
          'graph_set_dummy', 'exit_dummy', 'compress', 'notes_dummy')
 def cmd_noop(ip, cmd, rest, by):
@@ -761,7 +762,7 @@ def cmd_confirm(ip, cmd, rest, by):
         return
     if kind == 'file':
         fn = unquote(' '.join(parts[1:]))
-        if not os.path.exists(ip.path(fn)):
+        if not (os.path.exists(fn.strip()) or os.path.exists(ip.path(fn))):
             raise StataError(f'file {fn} not found', 601)
         return
     if kind in ('number', 'integer'):
@@ -922,11 +923,19 @@ def cmd_postfile(ip, cmd, rest, by):
     if not m:
         raise StataError('invalid postfile syntax', 198)
     h = m.group(1)
-    spec = m.group(2).split()
+    # newvarlist: [type] name ... and type(name name ...) applying the type to the group
+    spec = re.findall(r'\(\s*[^)]*\)|[^\s()]+', m.group(2))
     names, types = [], []
     cur_type = 'float'
+    istype = lambda t: t in ('byte', 'int', 'long', 'float', 'double') or re.match(r'^str\d+$', t) or t == 'strL'
     for t in spec:
-        if t in ('byte', 'int', 'long', 'float', 'double') or re.match(r'^str\d+$', t) or t == 'strL':
+        if t.startswith('('):
+            for nm in t[1:-1].split():
+                names.append(nm)
+                types.append(cur_type)
+            cur_type = 'float'
+            continue
+        if istype(t):
             cur_type = t
             continue
         names.append(t)
@@ -1001,6 +1010,7 @@ def cmd_estimates(ip, cmd, rest, by):
         ip.store_estimates(nm)
     elif sub in ('restore', 'res'):
         ip.restore_estimates(arg.strip())
+        ip.txt(f'(results {arg.strip()} are active now)\n')
     elif sub in ('clear',):
         ip.stored.clear()
     elif sub in ('drop',):

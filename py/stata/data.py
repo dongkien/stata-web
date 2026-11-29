@@ -497,6 +497,91 @@ def write_dta(d, path):
         _write_sortlist(path, [d.vars.index(v) + 1 for v in d.sortedby if v in d.vars])
     except Exception:  # noqa: BLE001
         pass
+    try:
+        _write_formats_chars(path, d)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _hex21x(v):
+    """float -> Stata's %21x text ('+1.0000000000000X+000'), as tsset stores _TSdelta."""
+    if v == 0:
+        return '+0.0000000000000X-3ff'
+    sgn = '-' if v < 0 else '+'
+    h = float(abs(v)).hex()            # '0x1.8000000000000p+1'
+    mant, ex = h[2:].split('p')
+    a, b = mant.split('.') if '.' in mant else (mant, '0')
+    b = (b + '0' * 13)[:13]
+    e = int(ex)
+    return '%s%s.%sX%s%03x' % (sgn, a, b, '-' if e < 0 else '+', abs(e))
+
+
+def _write_formats_chars(path, d):
+    """pandas writes default display formats and no characteristics; store the engine's
+    formats and the characteristics (with tsset/xtset settings), as Stata's save does."""
+    import re as _re
+    import struct as _st
+    with open(path, 'rb') as fh:
+        b = bytearray(fh.read())
+    rel = _re.search(rb'<release>(\d+)</release>', bytes(b[:300]))
+    if not rel or int(rel.group(1)) < 118:
+        return
+    lsf = b'<byteorder>LSF' in bytes(b[:300])
+    q = '<Q' if lsf else '>Q'
+    I4 = '<I' if lsf else '>I'
+    # formats: 57 bytes per variable
+    i = b.find(b'<formats>')
+    if i >= 0:
+        i += len(b'<formats>')
+        for k, v in enumerate(d.vars):
+            f = (d.formats.get(v) or '').encode('utf-8')[:56]
+            if f.startswith(b'%'):
+                b[i + 57 * k:i + 57 * (k + 1)] = f + b'\0' * (57 - len(f))
+    # characteristics
+    chars = {}
+    for owner, cd in (d.chars or {}).items():
+        if owner == '_dta' or owner in d.cols:
+            for c, val in reversed(list(cd.items())):
+                chars.setdefault(owner, {})[c] = val
+    if '_dta' in chars:
+        chars['_dta'] = {k: v for k, v in chars['_dta'].items() if not k.startswith('_TS') and k not in ('tis', 'iis')}
+        if not chars['_dta']:
+            del chars['_dta']
+    if d.ts and d.ts.get('time') in d.cols:
+        dta = chars.get('_dta', {})
+        if d.ts.get('panel'):
+            dta['iis'] = d.ts['panel']
+            dta['_TSpanel'] = d.ts['panel']
+        dta['tis'] = d.ts['time']
+        dta['_TSdelta'] = _hex21x(float(d.ts.get('delta') or 1.0))
+        dta['_TSitrvl'] = '1'
+        dta['_TStvar'] = d.ts['time']
+        chars['_dta'] = dta
+    if not chars:
+        return
+    body = b''
+    for owner, cd in chars.items():
+        for c, val in cd.items():
+            ent = owner.encode('utf-8')[:128].ljust(129, b'\0') + c.encode('utf-8')[:128].ljust(129, b'\0') + \
+                str(val).encode('utf-8') + b'\0'
+            body += b'<ch>' + _st.pack(I4, len(ent)) + ent + b'</ch>'
+    i = b.find(b'<characteristics>')
+    j = b.find(b'</characteristics>', i)
+    if i < 0 or j < 0:
+        return
+    i += len(b'<characteristics>')
+    old = j - i
+    b[i:j] = body
+    shift = len(body) - old
+    m = b.find(b'<map>')
+    if m >= 0 and shift:
+        m += len(b'<map>')
+        offs = [_st.unpack(q, bytes(b[m + 8 * k:m + 8 * k + 8]))[0] for k in range(14)]
+        for k in range(9, 14):
+            offs[k] += shift
+        b[m:m + 112] = b''.join(_st.pack(q, o) for o in offs)
+    with open(path, 'wb') as fh:
+        fh.write(bytes(b))
 
 
 def _write_sortlist(path, idx):

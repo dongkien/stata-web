@@ -407,7 +407,16 @@ def _build_dsge(ip, kind, inner_rest, user_priors, igam, initial_given):
     bm.mask = fit.mask.copy()
     bm.title = 'Bayesian linear DSGE model' if kind == 'dsge' else 'Bayesian first-order DSGE model'
     m = fit.m
-    bm.lik = f'{" ".join(m.observed)} ~ dsgell({",".join("{" + n + "}" for n in bm.names)})'
+    # several observed variables: one per line, right-aligned, the last carries "~ dsgell(...)";
+    # Stata's 78-column paragraph puts a space at column 79 of a longer line
+    obs = list(m.observed)
+    w = max(len(v) for v in obs)
+    last = f'  {obs[-1]:>{w}} ~ dsgell({",".join("{" + n + "}" for n in bm.names)})'
+    if len(last) > 78:
+        last = last[:78] + ' ' + last[78:]
+    bm.lik = '\n'.join([f'{v:>{w}}' for v in obs[:-1]] + [last[2:]]) if len(obs) > 1 else last[2:]
+    if len(obs) > 1:
+        bm.lik = bm.lik.replace('\n', '\n  ')
     bm.lik_footnotes = []
     bm.default_prior = lambda j: (Prior('igamma', list(igam), f'igamma({g_fmt(igam[0], 9).strip()},'
                                                          f'{g_fmt(igam[1], 9).strip()})')
@@ -1246,7 +1255,9 @@ def _hpd(xs, level):
     return xs[j], xs[j + m]
 
 
-def _ess(x, corrlag, corrtol):
+def _ess(x, corrlag, corrtol, flag=None):
+    """ESS = T/(1 + 2 sum of autocorrelations up to the first one below corrtol); flag (a list)
+    receives True when no autocorrelation up to corrlag fell below corrtol (Stata's note)."""
     T = len(x)
     xc = x - x.mean()
     g0 = float(xc @ xc) / T
@@ -1257,24 +1268,35 @@ def _ess(x, corrlag, corrtol):
     f = np.fft.rfft(xc, nfft)
     ac = np.fft.irfft(f * np.conj(f), nfft)[:L + 1] / T / g0
     s = 0.0
+    hit = False
     for k in range(1, L + 1):
         if abs(ac[k]) < corrtol:
+            hit = True
             break
         s += ac[k]
+    if flag is not None and not hit and L >= 1:
+        flag.append(True)
     return T / (1 + 2 * s)
 
 
-def summarize_chain(X, level=95, hpd=False, corrlag=None, corrtol=0.01):
+def summarize_chain(X, level=95, hpd=False, corrlag=None, corrtol=0.01, nchains=1):
+    """Posterior summaries; with nchains > 1, X stacks equal-length chains and the summaries pool
+    them as Stata does: mean, median and interval of the pooled draws, standard deviation
+    sqrt(mean within-chain variance (divisor T) + variance of the chain means), ESS summed over
+    chains and MCSE = sd/sqrt(ESS)."""
+    if nchains > 1:
+        return _summarize_chains(np.split(X, nchains), level, hpd, corrlag, corrtol)
     T, p = X.shape
     cl = corrlag if corrlag is not None else min(500, T // 2)
     out = {k: np.empty(p) for k in ('mean', 'sd', 'mcse', 'median', 'lo', 'hi', 'ess')}
     a = (100 - level) / 100
+    flag = []
     for j in range(p):
         x = X[:, j]
         xs = np.sort(x)
         out['mean'][j] = x.mean()
         out['sd'][j] = x.std(ddof=1) if T > 1 else np.nan
-        e = _ess(x, cl, corrtol)
+        e = _ess(x, cl, corrtol, flag)
         out['ess'][j] = e
         out['mcse'][j] = out['sd'][j] / math.sqrt(e) if e > 0 else np.nan
         out['median'][j] = _pctl(xs, 0.5)
@@ -1284,6 +1306,63 @@ def summarize_chain(X, level=95, hpd=False, corrlag=None, corrtol=0.01):
             out['lo'][j] = _pctl(xs, a / 2)
             out['hi'][j] = _pctl(xs, 1 - a / 2)
     out['corrlag'] = cl
+    out['highac'] = bool(flag)
+    return out
+
+
+def _summarize_chains(Xs, level=95, hpd=False, corrlag=None, corrtol=0.01):
+    T = len(Xs[0])
+    M = len(Xs)
+    X = np.vstack(Xs)
+    p = X.shape[1]
+    cl = corrlag if corrlag is not None else min(500, T // 2)
+    out = {k: np.empty(p) for k in ('mean', 'sd', 'mcse', 'median', 'lo', 'hi', 'ess')}
+    a = (100 - level) / 100
+    flag = []
+    for j in range(p):
+        x = X[:, j]
+        xs = np.sort(x)
+        out['mean'][j] = x.mean()
+        means = np.array([c[:, j].mean() for c in Xs])
+        wv = np.mean([c[:, j].var() for c in Xs])
+        out['sd'][j] = math.sqrt(wv + (means.var(ddof=1) if M > 1 else 0.0))
+        e = sum(_ess(c[:, j], cl, corrtol, flag) for c in Xs)
+        out['ess'][j] = e
+        out['mcse'][j] = out['sd'][j] / math.sqrt(e) if e > 0 else np.nan
+        out['median'][j] = _pctl(xs, 0.5)
+        if hpd:
+            out['lo'][j], out['hi'][j] = _hpd(xs, level)
+        else:
+            out['lo'][j] = _pctl(xs, a / 2)
+            out['hi'][j] = _pctl(xs, 1 - a / 2)
+    out['corrlag'] = cl
+    out['highac'] = bool(flag)
+    return out
+
+
+def _grubin(Xs):
+    """Gelman-Rubin Rc for each column (Gelman and Rubin 1992 with the degrees-of-freedom
+    correction (d+3)/(d+1), as bayesstats grubin)."""
+    M = len(Xs)
+    T = len(Xs[0])
+    p = Xs[0].shape[1]
+    out = np.full(p, np.nan)
+    for j in range(p):
+        means = np.array([c[:, j].mean() for c in Xs])
+        vars_ = np.array([c[:, j].var(ddof=1) for c in Xs])
+        mbar = means.mean()
+        B = T / (M - 1) * np.sum((means - mbar) ** 2)
+        W = vars_.mean()
+        if not W > 0:
+            continue
+        V = (T - 1) / T * W + (M + 1) / (M * T) * B
+        cv2 = np.cov(vars_, means ** 2)[0, 1]
+        cv1 = np.cov(vars_, means)[0, 1]
+        varV = ((T - 1) / T) ** 2 / M * np.var(vars_, ddof=1) + ((M + 1) / (M * T)) ** 2 * 2 / (M - 1) * B ** 2 \
+            + 2 * (M + 1) * (T - 1) / (M * T * T) * T / M * (cv2 - 2 * mbar * cv1)
+        d = 2 * V * V / varV if varV > 0 else np.inf
+        r = (d + 3) / (d + 1) if np.isfinite(d) else 1.0
+        out[j] = math.sqrt(r * V / W)
     return out
 
 
@@ -1353,10 +1432,8 @@ def cmd_bayes(ip, cmd, rest, by, inner=None):
     for n, a in toks:
         if n in unsupported:
             raise StataError(f'Stata Web: option {n}() of bayes is not supported', 198)
-        if n not in allowed:
+        if n not in allowed and not re.match(r'^init\d+$', n) and n != 'initall':
             raise StataError(f'option {n} not allowed', 198)
-        if n in ('nchains',) and a is not None and int(float(a)) != 1:
-            raise StataError('Stata Web: nchains() other than 1 is not supported', 198)
     opts = {}
     priors_raw, blocks_raw = [], []
     for n, a in toks:
@@ -1500,7 +1577,31 @@ def cmd_bayes(ip, cmd, rest, by, inner=None):
     if isinstance(opts.get('initial'), str):
         for j, v in _parse_initial(bm, opts['initial']).items():
             init[j] = v
+    if isinstance(opts.get('initall'), str):
+        for j, v in _parse_initial(bm, opts['initall']).items():
+            init[j] = v
     cfg['init'] = init
+    nch = int(float(opts['nchains'])) if isinstance(opts.get('nchains'), str) else 1
+    if nch < 1:
+        raise StataError('nchains() must be a positive integer', 198)
+    inits = []
+    default_multi = False
+    for c in range(1, nch + 1):
+        ic = init.copy()
+        if isinstance(opts.get(f'init{c}'), str):
+            for j, v in _parse_initial(bm, opts[f'init{c}']).items():
+                ic[j] = v
+        elif c > 1:
+            # default for the other chains: random values dispersed around the first chain's
+            # initial vector (an approximation of Stata's default), kept inside the prior support
+            default_multi = True
+            for j in range(p):
+                for _ in range(50):
+                    v = init[j] + 0.1 * (abs(init[j]) + 0.1) * ip.rng.standard_normal()
+                    if np.isfinite(priors[j].logpdf(v)):
+                        ic[j] = v
+                        break
+        inits.append(ic)
     level = float(opts.get('clevel') or opts.get('level') or ip.globals.get('S_level', 95))
     if cfg['thin'] > 1:
         seq = ','.join(str(1 + i * cfg['thin']) for i in range(3))
@@ -1510,11 +1611,35 @@ def cmd_bayes(ip, cmd, rest, by, inner=None):
     if opts.get('dryrun'):
         _model_summary(ip, bm, priors)
         return
-    if not dots:
-        ip.txt('\nBurn-in ...\nSimulation ...\n')
+    if nch == 1:
+        if not dots:
+            ip.txt('\nBurn-in ...\nSimulation ...\n')
+        else:
+            ip.txt('\n')
+        res = _mh(ip, bm, cfg, priors)
+        res.nchains = 1
     else:
-        ip.txt('\n')
-    res = _mh(ip, bm, cfg, priors)
+        runs = []
+        for c in range(nch):
+            ip.txt(f'\nChain {c + 1}\n')
+            if not dots:
+                ip.txt('  Burn-in ...\n  Simulation ...\n')
+            cfg_c = dict(cfg)
+            cfg_c['init'] = inits[c]
+            runs.append(_mh(ip, bm, cfg_c, priors))
+        res = _Res()
+        res.runs = runs
+        res.nchains = nch
+        res.chain = np.vstack([r.chain for r in runs])
+        res.ll = np.concatenate([r.ll for r in runs])
+        res.lp = np.concatenate([r.lp for r in runs])
+        res.arate = float(np.mean([r.arate for r in runs]))
+        res.blocks = runs[0].blocks
+        res.cont_note = any(r.cont_note for r in runs)
+        res.tol_note = any(r.tol_note for r in runs)
+        res.mcmciter = runs[0].mcmciter
+        res.init = np.vstack(inits)
+    res.default_multi = default_multi
     res.level = level
     res.hpd = bool(opts.get('hpd'))
     res.priors = priors
@@ -1525,14 +1650,26 @@ def cmd_bayes(ip, cmd, rest, by, inner=None):
     res.saved = None
     res.summ = summarize_chain(res.chain, level, res.hpd,
                                int(float(opts['corrlag'])) if isinstance(opts.get('corrlag'), str) else None,
-                               float(opts['corrtol']) if isinstance(opts.get('corrtol'), str) else 0.01)
-    res.lml = _lml(res)
-    mean = res.chain.mean(axis=0)
-    llm = bm.loglik(mean)
-    if bm.kind == 'dsgenl':
-        bm.fit.m.ss_init = None
-    Dbar = -2 * float(np.mean(res.ll))
-    res.dic = 2 * Dbar - (-2 * llm) if np.isfinite(llm) else np.nan
+                               float(opts['corrtol']) if isinstance(opts.get('corrtol'), str) else 0.01,
+                               nchains=res.nchains)
+
+    def _dic(r):
+        llm = bm.loglik(r.chain.mean(axis=0))
+        if bm.kind == 'dsgenl':
+            bm.fit.m.ss_init = None
+        Dbar = -2 * float(np.mean(r.ll))
+        return 2 * Dbar - (-2 * llm) if np.isfinite(llm) else np.nan
+    if res.nchains == 1:
+        res.lml = _lml(res)
+        res.dic = _dic(res)
+    else:
+        for r in res.runs:
+            r.lml = _lml(r)
+            r.dic = _dic(r)
+            r.summ = summarize_chain(r.chain, level, res.hpd, res.summ['corrlag'])
+        res.lml = float(np.mean([r.lml for r in res.runs]))
+        res.dic = float(np.mean([r.dic for r in res.runs]))
+        res.Rc = _grubin([r.chain for r in res.runs])
     sav_msg = None
     if isinstance(opts.get('saving'), str):
         sav_msg = _save_chain(ip, res, opts['saving'])
@@ -1597,7 +1734,49 @@ def _rline(ip, left, label, val):
     ip.res(f'{val:>{78 - 49 - len(label)}}\n')
 
 
+def _header_chains(ip, res):
+    bm = res.bm
+    s = res.summ
+    eff = s['ess'] / len(res.chain)
+    T = len(res.chain) // res.nchains
+
+    def row(left, label, val, style=True):
+        ip.txt(f'{left:<46}' + label)
+        ip.res(f'{val:>11}\n')
+    ip.txt('\n')
+    row(bm.title, 'Number of chains    =', str(res.nchains))
+    ip.txt(f'{METHOD:<46}Per MCMC chain:\n')
+    row('', '    Iterations      =', comma_int(res.mcmciter))
+    row('', '    Burn-in         =', comma_int(res.cfg['burnin']))
+    row('', '    Sample size     =', comma_int(T))
+    if bm.kind in ('dsge', 'dsgenl'):
+        tmins, tmaxs = bm.sample_macros
+        left = f'Sample: {tmins} thru {tmaxs}'
+        ip.txt('Sample: ')
+        ip.res(tmins)
+        ip.txt(' thru ')
+        ip.res(tmaxs)
+        ip.txt(' ' * max(1, 46 - len(left)) + 'Number of obs       =')
+        ip.res(f'{comma_int(bm.N):>11}\n')
+    else:
+        row('', 'Number of obs       =', comma_int(bm.N))
+    row('', 'Avg acceptance rate =', _fmt_g4(res.arate))
+    row('', 'Avg efficiency: min =', _fmt_g4(float(np.min(eff))))
+    row('', '                avg =', _fmt_g4(float(np.mean(eff))))
+    row('', '                max =', _fmt_g4(float(np.max(eff))))
+    lml = res.lml
+    lt = g_fmt(lml, 10).strip() if np.isfinite(lml) else '.'
+    left = 'Avg log marginal-likelihood = '
+    ip.txt(left)
+    ip.res(f'{lt:>10}')
+    ip.txt(' ' * (46 - len(left) - 10) + 'Max Gelman\u2013Rubin Rc =')
+    rc = float(np.nanmax(res.Rc)) if np.any(np.isfinite(res.Rc)) else np.nan
+    ip.res(f'{_fmt_g4(rc):>11}\n')
+
+
 def _header(ip, res):
+    if getattr(res, 'nchains', 1) > 1:
+        return _header_chains(ip, res)
     bm = res.bm
     s = res.summ
     eff = s['ess'] / len(res.chain)
@@ -1677,8 +1856,10 @@ def _summary_table(ip, labels, eqs, s, level, hpd):
     ip.txt('-' * 78 + '\n' + t1 + '\n' + t2 + '\n' + '-' * 13 + '+' + '-' * 64 + '\n')
     cur = None
     first = True
+    prev_free = False
     for j, lab in enumerate(labels):
         eq = eqs[j]
+        free = eq is None and lab.startswith('sd(e.')
         if eq != cur:
             if not first:
                 ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
@@ -1686,7 +1867,11 @@ def _summary_table(ip, labels, eqs, s, level, hpd):
                 ip.res(f'{abbrev(eq, 12):<12}')
                 ip.txt(' |\n')
             cur = eq
+        elif prev_free and not free:
+            # Stata separates the shock standard deviations from a following model parameter
+            ip.txt(' ' * 13 + '|\n')
         first = False
+        prev_free = free
         _rowlab(ip, lab)
         ip.res(f'{_g(s["mean"][j], 9):>10}{_g(s["sd"][j], 9):>11}{_g(s["mcse"][j], 8):>10}'
                f'{_g(s["median"][j], 9):>11}{_g(s["lo"][j], 9):>11}{_g(s["hi"][j], 9):>11}\n')
@@ -1704,7 +1889,7 @@ def _display(ip, res, show_header=True, show_table=True, level=None, hpd=None, n
     if level is not None or hpd is not None:
         lv = level if level is not None else res.level
         hp = hpd if hpd is not None else res.hpd
-        s = summarize_chain(res.chain, lv, hp, res.summ['corrlag'])
+        s = summarize_chain(res.chain, lv, hp, res.summ['corrlag'], nchains=getattr(res, 'nchains', 1))
     else:
         lv, hp, s = res.level, res.hpd, res.summ
     if show_header:
@@ -1716,10 +1901,22 @@ def _display(ip, res, show_header=True, show_table=True, level=None, hpd=None, n
         dflt = _default_note(res)
         if dflt:
             ip.txt(dflt + '\n')
+    if notes and getattr(res, 'default_multi', False):
+        ip.txt('Note: Default initial values are used for multiple chains.\n')
+    if notes and s.get('highac'):
+        cl = s['corrlag']
+        if getattr(res, 'nchains', 1) > 1:
+            ip.txt(f'Note: There is a high autocorrelation after {cl} lags in at least one of the\n      chains.\n')
+        else:
+            ip.txt(f'Note: There is a high autocorrelation after {cl} lags.\n')
     if res.cont_note and notes:
         ip.txt('Note: Adaptation continues during simulation.\n')
     if res.tol_note and notes:
-        ip.txt('Note: Adaptation tolerance is not met in at least one of the blocks.\n')
+        if getattr(res, 'nchains', 1) > 1:
+            ip.txt('Note: Adaptation tolerance is not met in at least one of the blocks in at\n'
+                   '      least one of the chains.\n')
+        else:
+            ip.txt('Note: Adaptation tolerance is not met in at least one of the blocks.\n')
 
 
 def _default_note(res):
@@ -1760,15 +1957,18 @@ def _post(ip, res):
     T = len(res.chain)
     eff = s['ess'] / T
     names = bm.names
-    sc = {'N': bm.N, 'k': p, 'k_sc': p, 'k_mat': 0, 'n_eq': 1, 'nchains': 1, 'mcmcsize': T,
-          'burnin': res.cfg['burnin'], 'mcmciter': res.mcmciter, 'thinning': res.cfg['thin']}
+    nch = getattr(res, 'nchains', 1)
+    sc = {'N': bm.N, 'k': p, 'k_sc': p, 'k_mat': 0, 'n_eq': 1, 'nchains': nch, 'mcmcsize': T,
+          'burnin': res.cfg['burnin'], 'mcmciter': res.mcmciter * nch, 'thinning': res.cfg['thin']}
     if bm.kind != 'regress':
         sc['tmax'] = bm.tmax
         sc['tmin'] = bm.tmin
     sc.update({'hpd': int(res.hpd), 'clevel': res.level, 'lml_lm': res.lml if np.isfinite(res.lml) else None,
                'dic': res.dic if np.isfinite(res.dic) else None, 'eff_avg': float(np.mean(eff)),
-               'eff_max': float(np.max(eff)), 'eff_min': float(np.min(eff)), 'corrtol': 0.01,
-               'corrlag': s['corrlag'], 'batch': 0})
+               'eff_max': float(np.max(eff)), 'eff_min': float(np.min(eff))})
+    if nch > 1:
+        sc['Rc_max'] = float(np.nanmax(res.Rc))
+    sc.update({'corrtol': 0.01, 'corrlag': s['corrlag'], 'batch': 0})
     if bm.kind == 'regress':
         sc.update({'priorsigma': bm.normsd, 'priorshape': bm.igam[0], 'priorscale': bm.igam[1],
                    'blocksize': 50})
@@ -1825,7 +2025,19 @@ def _post(ip, res):
     C = np.atleast_2d(np.cov(res.chain.T, ddof=1)) if T > 1 else np.full((p, p), np.nan)
     mats['Cov'] = E.Matrix(C, names, names)
     mats['ess'] = E.Matrix(s['ess'][None, :], ['ESS'], names)
-    mats['init'] = E.Matrix(res.init[None, :], ['initial'], names)
+    if nch > 1:
+        mats['init'] = E.Matrix(np.atleast_2d(res.init), [f'chain{c + 1}' for c in range(nch)], names)
+        cn = [f'chain{c + 1}' for c in range(nch)]
+        runs = res.runs
+        effs = [r.summ['ess'] / len(r.chain) for r in runs]
+        mats['dic_chains'] = E.Matrix(np.array([[r.dic for r in runs]]), ['dic'], cn)
+        mats['arate_chains'] = E.Matrix(np.array([[r.arate for r in runs]]), ['arate'], cn)
+        mats['eff_min_chains'] = E.Matrix(np.array([[float(np.min(e_)) for e_ in effs]]), ['eff_min'], cn)
+        mats['eff_avg_chains'] = E.Matrix(np.array([[float(np.mean(e_)) for e_ in effs]]), ['eff_avg'], cn)
+        mats['eff_max_chains'] = E.Matrix(np.array([[float(np.max(e_)) for e_ in effs]]), ['eff_max'], cn)
+        mats['lml_lm_chains'] = E.Matrix(np.array([[r.lml for r in runs]]), ['lml_lm'], cn)
+    else:
+        mats['init'] = E.Matrix(res.init[None, :], ['initial'], names)
     est = {'names': [], 'b': np.zeros(0), 'V': np.zeros((0, 0)), 'cmd': 'bayes_' + bm.kind,
            'sample': bm.mask.copy(), 'scalars': sc, 'macros': mac, 'matrices': mats, 'stat': 'z',
            'depvar': bm.depvar, 'colinfo': None, 'df_r': None, '_bayes': res,
@@ -1847,16 +2059,20 @@ def _save_chain(ip, res, spec):
     X = res.chain
     ll, lp = res.ll, res.lp
     T = len(X)
+    nch = getattr(res, 'nchains', 1)
+    Tc = T // nch if nch else T
     # consecutive identical draws are stored once with a frequency weight, as Stata does
+    # (runs never cross chains; _index counts within its chain)
     if T:
         same = np.all(X[1:] == X[:-1], axis=1)
-        starts = np.flatnonzero(np.concatenate([[True], ~same]))
+        newc = (np.arange(1, T) % Tc) == 0
+        starts = np.flatnonzero(np.concatenate([[True], ~same | newc]))
     else:
         starts = np.zeros(0, int)
     freq = np.diff(np.concatenate([starts, [T]]))
     d = Data()
-    cols = [('_chain', np.ones(len(starts)), 'int', '%8.0g', 'Chain identifier'),
-            ('_index', starts + 1.0, 'long', '%12.0g', 'Iteration number'),
+    cols = [('_chain', starts // Tc + 1.0, 'int', '%8.0g', 'Chain identifier'),
+            ('_index', starts % Tc + 1.0, 'long', '%12.0g', 'Iteration number'),
             ('_loglikelihood', ll[starts], 'double', '%10.0g', 'Log likelihood'),
             ('_logposterior', lp[starts], 'double', '%10.0g', 'Log posterior')]
     bm = res.bm
@@ -2030,7 +2246,9 @@ def cmd_bayesstats(ip, cmd, rest, by):
         return _stats_ess(ip, body)
     if sub == 'ic':
         return _stats_ic(ip, body)
-    raise StataError(f'Stata Web: bayesstats {sub} is not supported (available: summary, ess, ic)', 199)
+    if sub in ('grubin', 'grub', 'grubi'):
+        return _stats_grubin(ip, body)
+    raise StataError(f'Stata Web: bayesstats {sub} is not supported (available: summary, ess, ic, grubin)', 199)
 
 
 def _expr_header(ip, items):
@@ -2052,20 +2270,42 @@ def _stats_summary(ip, body):
     hpd = bool(o.get('hpd'))
     items = _items(ip, res, spec)
     X = np.column_stack([it[2] for it in items])
-    s = summarize_chain(X, level, hpd, res.summ['corrlag'])
+    nch = getattr(res, 'nchains', 1)
     T = len(X)
-    ip.txt('\nPosterior summary statistics' + ' ' * 22 + 'MCMC sample size = ')
+    labs, eqs = [it[0] for it in items], [it[1] for it in items]
+    rn = [(_full_name(res, it)) for it in items]
+    cols = ['Mean', 'Std dev', 'MCSE', 'Median', 'CrI lower', 'CrI upper']
+    if nch > 1 and o.get('sepchains'):
+        ip.txt('\nPosterior summary statistics\n')
+        _expr_header(ip, items)
+        mats = {}
+        for c, Xc in enumerate(np.split(X, nch)):
+            s = summarize_chain(Xc, level, hpd, res.summ['corrlag'])
+            ip.txt(f'\n{"Chain " + str(c + 1):<50}MCMC sample size = ')
+            ip.res(f'{comma_int(len(Xc)):>9}\n\n')
+            _summary_table(ip, labs, eqs, s, level, hpd)
+            mats[f'summary_chain{c + 1}'] = E.Matrix(
+                np.column_stack([s['mean'], s['sd'], s['mcse'], s['median'], s['lo'], s['hi']]), rn, cols)
+        ip.set_r(scalars={'nchains': nch, 'mcmcsize': T // nch, 'clevel': level, 'hpd': int(hpd), 'batch': 0,
+                          'skip': 0, 'corrlag': s['corrlag'], 'corrtol': 0.01},
+                 macros={'names': ' '.join(f'"{n}"' for n in rn)}, matrices=mats)
+        return
+    s = summarize_chain(X, level, hpd, res.summ['corrlag'], nchains=nch)
+    if nch > 1:
+        ip.txt('\nPosterior summary statistics' + ' ' * 22 + 'Number of chains = ')
+        ip.res(f'{nch:>9}\n')
+        ip.txt(' ' * 50 + 'MCMC sample size = ')
+    else:
+        ip.txt('\nPosterior summary statistics' + ' ' * 22 + 'MCMC sample size = ')
     ip.res(f'{comma_int(T):>9}\n')
     _expr_header(ip, items)
     ip.txt('\n')
-    _summary_table(ip, [it[0] for it in items], [it[1] for it in items], s, level, hpd)
-    rn = [(_full_name(res, it)) for it in items]
+    _summary_table(ip, labs, eqs, s, level, hpd)
     M = np.column_stack([s['mean'], s['sd'], s['mcse'], s['median'], s['lo'], s['hi']])
-    ip.set_r(scalars={'nchains': 1, 'mcmcsize': T, 'clevel': level, 'hpd': int(hpd), 'batch': 0, 'skip': 0,
+    ip.set_r(scalars={'nchains': nch, 'mcmcsize': T, 'clevel': level, 'hpd': int(hpd), 'batch': 0, 'skip': 0,
                       'corrlag': s['corrlag'], 'corrtol': 0.01},
              macros={'names': ' '.join(f'"{n}"' for n in rn)},
-             matrices={'summary': E.Matrix(M, rn, ['Mean', 'Std dev', 'MCSE', 'Median', 'CrI lower',
-                                                    'CrI upper'])})
+             matrices={'summary': E.Matrix(M, rn, cols)})
 
 
 def _full_name(res, it):
@@ -2081,10 +2321,17 @@ def _stats_ess(ip, body):
     items = _items(ip, res, spec)
     X = np.column_stack([it[2] for it in items])
     T = len(X)
-    cl = min(500, T // 2)
-    ess = np.array([_ess(X[:, j], cl, 0.01) for j in range(X.shape[1])])
+    nch = getattr(res, 'nchains', 1)
+    cl = min(500, T // nch // 2)
+    # several chains: ESS summed over the chains
+    ess = np.array([sum(_ess(Xc[:, j], cl, 0.01) for Xc in np.split(X, nch)) for j in range(X.shape[1])])
     eff = ess / T
-    ip.txt('\nEfficiency summaries    MCMC sample size = ')
+    if nch > 1:
+        ip.txt('\nEfficiency summaries    Number of chains = ')
+        ip.res(f'{nch:>9}\n')
+        ip.txt(' ' * 24 + 'MCMC sample size = ')
+    else:
+        ip.txt('\nEfficiency summaries    MCMC sample size = ')
     ip.res(f'{comma_int(T):>9}\n')
     if not spec.strip() or spec.strip() == '_all':
         ip.txt(' ' * 24 + 'Efficiency:  min = ')
@@ -2113,10 +2360,60 @@ def _stats_ess(ip, body):
         ip.res(f'{ess[j]:11.2f}{T / ess[j]:13.2f}{eff[j]:14.4f}\n')
     ip.txt('-' * 52 + '\n')
     rn = [_full_name(res, it) for it in items]
-    ip.set_r(scalars={'nchains': 1, 'mcmcsize': T, 'skip': 0, 'corrlag': cl, 'corrtol': 0.01},
+    ip.set_r(scalars={'nchains': nch, 'mcmcsize': T, 'skip': 0, 'corrlag': cl, 'corrtol': 0.01},
              macros={'names': ' '.join(f'"{n}"' for n in rn)},
              matrices={'ess': E.Matrix(np.column_stack([ess, T / ess, eff]), rn,
                                        ['ESS', 'Corr time', 'Efficiency'])})
+
+
+def _stats_grubin(ip, body):
+    res = _need(ip)
+    nch = getattr(res, 'nchains', 1)
+    if nch < 2:
+        raise StataError('Gelman\u2013Rubin diagnostic requires multiple chains\n'
+                         'Use option nchains() with bayes or bayesmh to simulate multiple chains.', 198)
+    spec, os_ = _split_spec_opts(body)
+    items = _items(ip, res, spec)
+    X = np.column_stack([it[2] for it in items])
+    Rc = _grubin(np.split(X, nch))
+    T = len(X) // nch
+    rmax = float(np.nanmax(Rc))
+    ip.txt('\nGelman\u2013Rubin convergence diagnostic\n\n')
+    ip.txt('Number of chains     = ')
+    ip.res(f'{nch:>12}\n')
+    ip.txt('MCMC size, per chain = ')
+    ip.res(f'{comma_int(T):>12}\n')
+    ip.txt('Max Gelman\u2013Rubin Rc  = ')
+    ip.res(f'{_g(rmax, 9):>12}\n')
+    _expr_header(ip, items)
+    ip.txt('\n' + '-' * 24 + '\n')
+    ip.txt('             |        Rc\n')
+    ip.txt('-' * 13 + '+' + '-' * 10 + '\n')
+    cur = None
+    first = True
+    prev_free = False
+    for j, it in enumerate(items):
+        eq = it[1]
+        free = eq is None and it[0].startswith('sd(e.')
+        if eq != cur:
+            if not first:
+                ip.txt('-' * 13 + '+' + '-' * 10 + '\n')
+            if eq is not None:
+                ip.res(f'{abbrev(eq, 12):<12}')
+                ip.txt(' |\n')
+            cur = eq
+        elif prev_free and not free:
+            ip.txt(' ' * 13 + '|\n')
+        first = False
+        prev_free = free
+        _rowlab(ip, it[0])
+        ip.res(f'{_g(Rc[j], 9):>10}\n')
+    ip.txt('-' * 24 + '\n')
+    ip.txt('Convergence rule: Rc < 1.1\n')
+    rn = [_full_name(res, it) for it in items]
+    ip.set_r(scalars={'nchains': nch, 'mcmcsize': T, 'skip': 0, 'Rc_max': rmax},
+             macros={'names': ' '.join(f'"{n}"' for n in rn)},
+             matrices={'Rc': E.Matrix(Rc[None, :], ['Rc'], rn)})
 
 
 def _stats_ic(ip, body):

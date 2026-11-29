@@ -684,8 +684,12 @@ def _eval_call(node, ctx):
     ip = ctx.ip
     if node.raw is not None:
         return ip.get_return(f, node.raw)
-    if f in ('rowsof', 'colsof', 'el', 'colnumb', 'rownumb') and node.args and isinstance(node.args[0], Name):
-        M = ip.get_matrix(node.args[0].n)
+    if f in ('rowsof', 'colsof', 'el', 'colnumb', 'rownumb') and node.args and (
+            isinstance(node.args[0], Name) or (isinstance(node.args[0], Call) and node.args[0].raw is not None
+                                               and node.args[0].f in ('e', 'r'))):
+        a0 = node.args[0]
+        # colsof(e(b)), el(r(table), 1, 1): a stored-result matrix as the argument
+        M = ip.get_matrix(a0.n if isinstance(a0, Name) else f'{a0.f}({a0.raw})')
         if f == 'rowsof':
             return float(M.a.shape[0])
         if f == 'colsof':

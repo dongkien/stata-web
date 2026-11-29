@@ -457,59 +457,211 @@ def _esttab_summary(ip, p):
         ip.txt('\n' + txt + '\n')
 
 
+def _est_eqnames(ip, nm, est):
+    """[(eq, name)] of a model's coefficients, aligned with est['names'] (eq '_' when e(b) has none)."""
+    if nm in ('.', ''):
+        M = ip.e.matrices.get('b') if ip.est is est else None
+    else:
+        M = (est.get('e_matrices') or {}).get('b')
+    names = list(est['names'])
+    cols = list(M.colnames) if M is not None else []
+    out = []
+    if len(cols) == len(names):
+        for c in cols:
+            if ':' in c:
+                e_, n_ = c.split(':', 1)
+                out.append((e_, n_))
+            else:
+                out.append(('_', c))
+    else:
+        out = [('_', n) for n in names]
+    return out
+
+
+def _disp_fmt(fmt, v):
+    """Stata's display %fmt of v (with its padding), '.' for missing."""
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        w = re.match(r'%-?0?(\d+)', fmt)
+        return '.'.rjust(int(w.group(1)) if w else 1)
+    return fmt_num(v, fmt)
+
+
 def estimates_table(ip, arg):
+    """estimates table, laid out as est_table.ado (style oneline): a first column of width 12,
+    model columns of width cw (10 with the default %10.0g, else the width of the formats) plus 3."""
     p = parse_command(arg)
     models = _models(ip, split_top(p.body))
     o = p.opts
     keep = split_top(o.get('keep')) if o.get('keep') else None
     drop = split_top(o.get('drop')) if o.get('drop') else None
-    rows = _coef_rows(models, keep, drop, None)
-    bfmt = o.get('b') or '%9.0g'
-    sefmt = o.get('se')
     star = o.has('star')
-    cw = 13
-    ttl = quoted_strings(o.get('title') or '')
-    ip.txt('\n')
-    if ttl:
-        ip.txt(ttl[0] + '\n')
-    w = 13 + cw * len(models)
-    ip.txt('-' * (w + 1) + '\n')
-    ip.txt(f'{"Variable":>12} |' + ''.join(f'{(nm if nm != "." else "Active")[:12]:^{cw}}' for nm, _ in models) + '\n')
-    ip.txt('-' * 13 + '+' + '-' * (cw * len(models)) + '\n')
-    for r in rows:
-        ip.txt(f'{abbrev(r):>12} |')
-        line = ''
-        line2 = ''
-        for _, est in models:
-            j = _lookup(est, r)
-            if j is None:
-                line += ' ' * cw
-                line2 += ' ' * cw
-                continue
-            se, t, pv = _pvals(est)
-            s = fmt_num(est['b'][j], bfmt).strip()
-            if star:
-                s += _stars(pv[j], [('*', 0.05), ('**', 0.01), ('***', 0.001)])
-            line += f'{s:>{cw - 3}}   '
-            if sefmt is not None:
-                line2 += f'{fmt_num(se[j], sefmt or "%9.0g").strip():>{cw - 3}}   '
-        ip.res(line + '\n')
-        if sefmt is not None:
-            ip.txt(f'{"":>12} |')
-            ip.res(line2 + '\n')
+    # widths and formats
+    bfmt = o.get('b')
+    if bfmt:
+        bfmt = bfmt.strip()
+        cw = max(7, len(_disp_fmt(bfmt, 1.0)))
+    else:
+        cw, bfmt = 10, '%10.0g'
+    show_se = o.has('se')
+    sefmt = (o.get('se') or '').strip()
+    if show_se:
+        if sefmt:
+            cw = max(cw, len(_disp_fmt(sefmt, 1.0)))
+        else:
+            sefmt = bfmt
+    show_t = o.has('t')
+    tfmt = (o.get('t') or '').strip() if show_t else ''
+    if show_t:
+        if tfmt:
+            cw = max(cw, len(_disp_fmt(tfmt, -123.45)))
+        else:
+            tfmt = '%7.2f'
+    show_p = o.has('p')
+    pfmt = (o.get('p') or '').strip() if show_p else ''
+    if show_p:
+        if pfmt:
+            cw = max(cw, len(_disp_fmt(pfmt, 1.0)))
+        else:
+            pfmt = '%7.4f'
     st = o.get('stats')
+    stfmt = (o.get('stfmt') or '').strip()
     if st:
-        ip.txt('-' * 13 + '+' + '-' * (cw * len(models)) + '\n')
-        for kk in split_top(st):
-            ip.txt(f'{kk:>12} |')
-            vals = ''
-            for _, est in models:
-                v = _stat_value(est, kk)
-                vals += f'{(fmt_num(v, "%9.0g").strip() if v == v else "."):>{cw - 3}}   '
-            ip.res(vals + '\n')
-    ip.txt('-' * (w + 1) + '\n')
-    if star:
-        ip.txt(f'{"Legend: * p<0.05; ** p<0.01; *** p<0.001":>{w}}\n')
+        if stfmt:
+            cw = max(cw, len(_disp_fmt(stfmt, 1.0)))
+        else:
+            stfmt = bfmt
+    if o.get('modelwidth'):
+        cw = max(cw, int(o.get('modelwidth')))
+    lsym = 3 if star else 0
+    tcw = cw + lsym
+    vw = 12
+    # rows: (eq, name) in order of first appearance, grouped by equation; _cons last in its equation
+    eqn = [(nm, est, _est_eqnames(ip, nm, est)) for nm, est in models]
+    order_eq, rows_by_eq = [], {}
+    for nm, est, en in eqn:
+        info = est.get('colinfo')
+        for k, (e_, n_) in enumerate(en):
+            if info and k < len(info) and (info[k].base or info[k].omitted):
+                continue
+            if e_ not in rows_by_eq:
+                rows_by_eq[e_] = []
+                order_eq.append(e_)
+            if n_ not in rows_by_eq[e_]:
+                rows_by_eq[e_].append(n_)
+    for e_ in order_eq:
+        r_ = rows_by_eq[e_]
+        if '_cons' in r_:
+            r_.remove('_cons')
+            r_.append('_cons')
+
+    def m(n, pats):
+        c = canon_coef(n)
+        return any(fnmatch.fnmatchcase(c, canon_coef(pt)) or fnmatch.fnmatchcase(n, pt) for pt in pats)
+    import fnmatch
+    for e_ in order_eq:
+        r_ = rows_by_eq[e_]
+        if keep:
+            r_ = [r for r in r_ if m(r, keep) or m(f'{e_}:{r}', keep)]
+        if drop:
+            r_ = [r for r in r_ if not (m(r, drop) or m(f'{e_}:{r}', drop))]
+        rows_by_eq[e_] = r_
+    order_eq = [e_ for e_ in order_eq if rows_by_eq[e_]]
+    numeq = len(order_eq)
+
+    def lookup(en, e_, n_):
+        for k, (a_, b_) in enumerate(en):
+            if a_ == e_ and canon_coef(b_) == canon_coef(n_):
+                return k
+        return None
+
+    def hline(c1, c2, nc):
+        return '-' * vw + '-' + c1 + '-' + '-' * tcw + ''.join('-' + c2 + '-' + '-' * tcw for _ in range(nc - 1)) + '--'
+
+    def rowlab(e_, n_):
+        if e_ == '/' and '(' in n_:
+            ip.txt(f'{abbrev(n_, vw + 1):>{vw + 1}}|')
+        elif e_ == '/':
+            ip.txt(f'{abbrev("/" + n_, vw):>{vw}} |')
+        else:
+            ip.txt(f'{abbrev(n_, vw):>{vw}} |')
+
+    def cell(txt, stars=None):
+        if star:
+            return ' ' + f'{txt:>{cw}}' + f'{(stars or ""):<{lsym}}' + '  '
+        return ' ' + f'{txt:>{tcw}}' + '  '
+
+    ttl = quoted_strings(o.get('title') or '')
+    if ttl:
+        ip.txt('\n' + ttl[0] + '\n')
+    linesize = int(getattr(ip, 'linesize', 80) or 80)
+    if not getattr(ip, 'linesize_set', False):
+        linesize -= 1
+    hcol1 = vw + 1
+    hcolr = tcw + 3
+    nblock = max(1, (linesize - 1 - hcol1) // hcolr)
+    m1 = 0
+    while m1 < len(models):
+        blk = eqn[m1:m1 + nblock]
+        nc = len(blk)
+        ip.txt('\n' + hline('-', '-', nc) + '\n')
+        ip.txt(f'{"Variable":>{vw}} |' + ''.join(' ' + f'{abbrev(nm if nm != "." else "Active", tcw):^{tcw}}' + '  '
+                                                 for nm, _, _ in blk) + '\n')
+        ip.txt(hline('+', '-', nc) + '\n')
+        for ie, e_ in enumerate(order_eq):
+            if numeq > 1:
+                if ie:
+                    ip.txt(hline('+', '-', nc) + '\n')
+                if e_ != '/':
+                    ip.res(f'{abbrev(e_, vw):<{vw}}')
+                    ip.txt(' |\n')
+            for n_ in rows_by_eq[e_]:
+                rowlab(e_, n_)
+                line, lse, lt, lp = '', '', '', ''
+                for nm, est, en in blk:
+                    k = lookup(en, e_, n_)
+                    if k is None:
+                        line += cell('', '')
+                        lse += cell('')
+                        lt += cell('')
+                        lp += cell('')
+                        continue
+                    se, tt, pv = _pvals(est)
+                    bt = _disp_fmt(bfmt, float(est['b'][k])).strip()
+                    stars = _stars(pv[k], [('*', 0.05), ('**', 0.01), ('***', 0.001)]) if star else None
+                    line += cell(bt, stars)
+                    if show_se:
+                        lse += cell(_disp_fmt(sefmt, float(se[k])).strip())
+                    if show_t:
+                        lt += cell(_disp_fmt(tfmt, float(tt[k])).strip())
+                    if show_p:
+                        lp += cell(_disp_fmt(pfmt, float(pv[k])).strip())
+                ip.res(line + '\n')
+                for flag, ln in ((show_se, lse), (show_t, lt), (show_p, lp)):
+                    if flag:
+                        ip.txt(f'{"":>{vw}} |')
+                        ip.res(ln + '\n')
+        if st:
+            ip.txt(hline('+', '-', nc) + '\n')
+            if numeq > 1:
+                ip.txt(f'{"Statistics":<{vw}} |' + ''.join(cell('') for _ in blk) + '\n')
+            for kk in split_top(st):
+                ip.txt(f'{abbrev(kk, vw):>{vw}} |')
+                vals = ''
+                for nm, est, en in blk:
+                    v = _stat_value(est, kk)
+                    f_ = f'%{cw}.0f' if kk == 'N' else stfmt
+                    vals += cell(_disp_fmt(f_, float(v)).strip() if v == v else '.')
+                ip.res(vals + '\n')
+        ip.txt(hline('-', '-', nc) + '\n')
+        tw = 1 + hcol1 + nc * hcolr
+        if star:
+            ip.txt(f'{"Legend: * p<0.05; ** p<0.01; *** p<0.001":>{tw}}\n')
+        elif show_se or show_t or show_p:
+            lg = 'b' + ('/se' if show_se else '') + ('/t' if show_t else '') + ('/p' if show_p else '')
+            ip.txt(f'{"Legend: " + lg:>{tw}}\n')
+        m1 += nblock
+        if m1 < len(models):
+            ip.txt('\n')
 
 
 # ---------------------------------------------------------------- outreg2

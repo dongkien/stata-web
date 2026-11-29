@@ -1110,13 +1110,13 @@ def _reldif(a, b):
 class _StataOptimize:
     """optimize() with technique 'bfgs nb nr' (nr unlimited) and a v0 evaluator."""
 
-    def __init__(self, ip, fv, g0, show, nbfgs, maxiter=300):
+    def __init__(self, ip, fv, g0, show, nbfgs, maxiter=300, cycle=None):
         self.ip = ip
         self.show = show
         self.k = len(g0)
         self.D = _Deriv(fv, self.k)
         self.params = np.array(g0, float)
-        self.cycle = [('bfgs', nbfgs), ('nr', 0)]
+        self.cycle = cycle or [('bfgs', nbfgs), ('nr', 0)]
         self.cycle_idx = 0
         self.cycle_iter = 1
         self.maxiter = maxiter
@@ -1246,7 +1246,8 @@ class _StataOptimize:
         self.D.weak = False
         self.v0 = self.value
         self.invert = False
-        if self.show:
+        if self.show and len(self.cycle) > 1:
+            # Stata names the first technique only when technique() cycles through several
             self.ip.txt(f'(setting technique to {self.cycle[0][0]})\n')
         it = 1
         self.stalled = 0
@@ -1257,11 +1258,12 @@ class _StataOptimize:
             # leaves the parameters unchanged; after 3 such steps in a row stop instead of looping to maxiter
             if self.stalled >= 3:
                 break
-        if not self.converged and self.show:
-            self.ip.txt('convergence not achieved\n')
         if self.H is not None:
             _, self.concave = self.concave_of(self.H)
         self.print_log()
+        if not self.converged and self.show:
+            # Stata: the last iteration line, then the note
+            self.ip.txt('convergence not achieved\n')
         return self.params, self.value, self.iter - 1, self.converged, list(self.log)
 
     def step(self):
@@ -1473,24 +1475,34 @@ def _coef_row(ip, lab, b, se, kind, crit, aux=False):
     ip.res(f'{_g9(b):>11}{_g9(se):>11}{zs}{p:8.3f}{_g9(lo):>13}{_g9(hi):>12}\n')
 
 
-def _table_head(ip, depvar='', delta=False, level=95):
-    ip.txt('-' * 78 + '\n')
+def _table_head(ip, depvar='', delta=False, level=95, lw=12):
+    ip.txt('-' * (lw + 66) + '\n')
     se = 'Std. err.'
     if delta:
-        ip.txt(f'{"":>12} |{"":>12}Delta-method\n')
+        ip.txt(f'{"":>{lw}} |{"":>12}Delta-method\n')
         se = 'std. err.'
     ci = f'[{g_fmt(level, 9)}% conf. interval]'
-    ip.txt(f'{depvar[:12]:>12} | Coefficient  {se}      z    P>|z|{ci:>25}\n')
-    ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
+    ip.txt(f'{depvar[:lw]:>{lw}} | Coefficient  {se}      z    P>|z|{ci:>25}\n')
+    ip.txt('-' * (lw + 1) + '+' + '-' * 64 + '\n')
 
 
-def _sep(ip):
-    ip.txt('-' * 13 + '+' + '-' * 64 + '\n')
+def _sep(ip, lw=12):
+    ip.txt('-' * (lw + 1) + '+' + '-' * 64 + '\n')
 
 
-def _eqhead(ip, name):
-    ip.res(f'{name[:12]:<12}')
+def _eqhead(ip, name, lw=12):
+    ip.res(f'{name[:lw]:<{lw}}')
     ip.txt(' |\n')
+
+
+def _label_width(ip, labels):
+    """Width of the first column: 12, widened for longer names when the line size allows
+    (Stata's lstretch, active above the default line size), at most 32."""
+    ls = int(getattr(ip, 'linesize', 80) or 80)
+    if not getattr(ip, 'linesize_set', False) or ls <= 80:
+        return 12
+    mx = max([len(x) for x in labels] + [12])
+    return min(mx, 32, max(12, ls - 67))
 
 
 def _header(ip, fit):
@@ -1617,14 +1629,15 @@ def _parse_from(ip, raw, names):
     if not raw:
         return vals
     raw = raw.split(',')[0].strip()
-    if '=' not in raw:
-        M = ip.get_matrix(raw)
-        for j, cn in enumerate(M.colnames):
-            vals[re.sub(r'^(/structural:|/:|/)', '', cn)] = float(M.a.ravel()[j])
-        return vals
-    for tok in re.findall(r'([/\w:().]+)\s*=\s*(-?[\d.eE+-]+)', raw):
-        nm = re.sub(r'^(/structural:|/:|/)', '', tok[0])
-        vals[nm] = float(tok[1])
+    # init_specs: matrix names and name=# pairs, mixed; later ones override (from(b alpha=0.3))
+    for m in re.finditer(r'([/\w:().]+)\s*=\s*(-?[\d.eE+-]+)|(\S+)', raw):
+        if m.group(3):
+            M = ip.get_matrix(m.group(3))
+            for j, cn in enumerate(M.colnames):
+                vals[re.sub(r'^(/structural:|/:|/)', '', cn)] = float(M.a.ravel()[j])
+        else:
+            nm = re.sub(r'^(/structural:|/:|/)', '', m.group(1))
+            vals[nm] = float(m.group(2))
     return vals
 
 
@@ -1649,6 +1662,29 @@ _ALLOWED = {'solve', 'noidencheck', 'from', 'constraints', 'nolog', 'log', 'leve
             'idtolerance', 'steadytolerance', 'steadyinit', 'vce', 'iterate', 'technique', 'difficult',
             'tolerance', 'ltolerance', 'nrtolerance', 'coeflegend', 'noci', 'nopvalues', 'trace',
             'gradient', 'showstep', 'hessian', 'showtolerance', 'cformat', 'pformat', 'sformat', 'nolstretch'}
+
+
+def _parse_technique(spec):
+    """technique(bfgs) / technique(bfgs 5 nr 10) -> [(tech, iterations)]; a single technique runs
+    alone (0 = no switching); in a list a technique without a count runs 5 iterations (Stata)."""
+    toks = spec.split()
+    out = []
+    i = 0
+    while i < len(toks):
+        t = toks[i].lower()
+        if t not in ('nr', 'bfgs'):
+            raise StataError(f'Stata Web: technique({t}) is not supported with dsge (available: nr, bfgs)', 198)
+        n = None
+        if i + 1 < len(toks) and re.match(r'^\d+$', toks[i + 1]):
+            n = int(toks[i + 1])
+            i += 1
+        out.append([t, n])
+        i += 1
+    if not out:
+        return None
+    if len(out) == 1:
+        return [(out[0][0], 0)]
+    return [(t, 5 if n is None else n) for t, n in out]
 
 
 def _canon_opt(n):
@@ -1790,8 +1826,11 @@ def _run(ip, kind, rest):
             return llv(a + T @ g)
         g0 = T.T @ th0
         it_opt = opts.get('iterate', 4)
+        tq = opts.get('technique', 4)
+        cyc = _parse_technique(tq) if tq else None
+        fit.technique = (' '.join(f'{t} {n}' if len(cyc) > 1 else t for t, n in cyc)) if cyc else None
         opt = _StataOptimize(ip, fv, g0, not nolog, 5 if kind == 'dsge' else 10,
-                             maxiter=int(it_opt) if it_opt else 300)
+                             maxiter=int(it_opt) if it_opt else 300, cycle=cyc)
         m.ss_init = None
         gh, llh, ic, conv, ilog = opt.run()
         Hf, gg = opt.H, opt.gradient
@@ -1808,8 +1847,10 @@ def _run(ip, kind, rest):
             # numerical second derivatives taken with very small steps (Stata's own reruns differ in the
             # 6th digit).  Report the exact maximum instead, with an accurate OIM Hessian.
             gh, llh, Hf, gg = _polish(fv, gh, llh)
-            # standard errors as Stata computes them: deriv()'s numerical Hessian (its step
-            # search, scales kept from the iterations) at the reported point
+        # standard errors as Stata computes them: deriv()'s numerical Hessian (its step
+        # search, scales kept from the iterations) at the reported point -- also when the
+        # iteration limit stopped the optimizer (Stata reports standard errors then too)
+        if conv or opt.tech() != 'nr' or Hf is None or not np.all(np.isfinite(Hf)):
             try:
                 opt.D.set_params(gh)
                 g_d, H_d = opt.D.hessian()
@@ -1888,7 +1929,8 @@ def _post(ip, fit, kind, rest):
     mv = {'cmd': kind, 'cmdline': cmdline, 'title': fit.title, 'tmins': tfmt(tvals.min(), fmt),
           'tmaxs': tfmt(tvals.max(), fmt), 'tvar': tv, 'tsfmt': fmt, 'marginsnotok': '_ALL',
           'method': 'gf0', 'estat_cmd': f'{kind}_estat', 'predict': f'{kind}_p', 'opt': 'optimize',
-          'technique': 'nr' if fit.solve else ('bfgs 5 nr 0' if kind == 'dsge' else 'bfgs 10 nr'),
+          'technique': 'nr' if fit.solve else (getattr(fit, 'technique', None) or
+                                               ('bfgs 5 nr 0' if kind == 'dsge' else 'bfgs 10 nr')),
           'idencheck': 'skipped' if fit.idskip else 'passed', 'depvar': ' '.join(m.observed),
           'observed': ' '.join(m.observed), 'state': state, 'control': control, 'properties': 'b V',
           'shock': ' '.join(m.shocked), 'vce': 'oim'}
@@ -2084,15 +2126,16 @@ def _estat_cov(ip, fit, p, level):
         Vd = J @ V[np.ix_(act, act)] @ J.T
     se = np.sqrt(np.maximum(np.diag(Vd), 0))
     crit = _crit(level)
-    _table_head(ip, '', delta=True, level=level)
+    lw = _label_width(ip, [q[1] for q in pairs])
+    _table_head(ip, '', delta=True, level=level, lw=lw)
     prev = None
     for k, (row, lab, _i, _j, _l) in enumerate(pairs):
         if row != prev:
             if prev is not None:
-                _sep(ip)
-            _eqhead(ip, row)
+                _sep(ip, lw)
+            _eqhead(ip, row, lw)
             prev = row
-        ip.txt(f'{lab[:13]:>13}|')
+        ip.txt(f'{lab[:lw + 1]:>{lw + 1}}|')
         b, s_ = val[k], se[k]
         if not (s_ > 1e-9 * max(1.0, abs(b))):
             ip.res(f'{_g9(b):>11}{".":>11}{".":>9}{".":>8}{".":>13}{".":>12}\n')
@@ -2100,7 +2143,7 @@ def _estat_cov(ip, fit, p, level):
         z = b / s_
         pv = 2 * sps.norm.sf(abs(z))
         ip.res(f'{_g9(b):>11}{_g9(s_):>11}{z:9.2f}{pv:8.3f}{_g9(b - crit * s_):>13}{_g9(b + crit * s_):>12}\n')
-    ip.txt('-' * 78 + '\n')
+    ip.txt('-' * (lw + 66) + '\n')
     names = [f'{q[0]}:{q[1]}' for q in pairs]
     bm = E.Matrix(val[None, :], ['r1'], names)
     Vm = E.Matrix(Vd, names, names)
@@ -2138,7 +2181,7 @@ def _matrix_table(ip, title, rows, cols, val, se, compact, level, what):
             _coef_row(ip, cn, v, s_, 'normal', crit)
     ip.txt('-' * 78 + '\n')
     if miss:
-        ip.txt(f'Note: Standard errors reported as missing for constrained {what}\n      values.\n')
+        _note_se_missing(ip, what)
 
 
 def _vector_table(ip, title, rows, val, se, compact, level, what):
@@ -2162,7 +2205,7 @@ def _vector_table(ip, title, rows, val, se, compact, level, what):
         _coef_row(ip, rn, val[i], s_, 'normal', crit)
     ip.txt('-' * 78 + '\n')
     if miss:
-        ip.txt(f'Note: Standard errors reported as missing for constrained {what}\n      values.\n')
+        _note_se_missing(ip, what)
 
 
 def _compact_matrix(ip, rows, cols, val):
@@ -2205,6 +2248,15 @@ def _estat_stable(ip, fit):
              scalars={'stable': 1.0 if nst == nx else 0.0})
 
 
+def _note_se_missing(ip, what):
+    """Stata's note wraps at the line size (one line under set linesize 160)."""
+    msg = f'Note: Standard errors reported as missing for constrained {what} values.'
+    if len(msg) <= ip.wrap_width() - 2:
+        ip.txt(msg + '\n')
+    else:
+        ip.txt(f'Note: Standard errors reported as missing for constrained {what}\n      values.\n')
+
+
 # ====================================================================== irf (used by cmds_var.irf create)
 def _irf(fit, step, level):
     """IRF of every model variable to a one-standard-deviation shock (Stata's statistic irf).
@@ -2237,10 +2289,23 @@ def _irf(fit, step, level):
 
 
 # ====================================================================== predict
+def _newvar_range(t):
+    """f1-f4 -> f1 f2 f3 f4 (Stata newvarlist)."""
+    mm = re.match(r'^([A-Za-z_]\w*?)(\d+)-([A-Za-z_]\w*?)(\d+)$', t)
+    if mm and mm.group(1) == mm.group(3) and int(mm.group(2)) <= int(mm.group(4)):
+        return [f'{mm.group(1)}{i}' for i in range(int(mm.group(2)), int(mm.group(4)) + 1)]
+    return [t]
+
+
 def _predict(ip, fit, p, typ, toks):
     m = fit.m
     d = ip.data
     kind = 'states' if p.opts.has('states', 5) else 'xb'
+    sm = (p.opts.get('smethod') or 'onestep').strip().lower()
+    if sm not in ('onestep', 'filter'):
+        raise StataError(f'option smethod({sm}) not allowed', 198)
+    if sm == 'filter' and kind != 'states':
+        raise StataError('options xb and smethod(filter) may not be combined', 184)
     if not p.opts.names():
         ip.txt('(option xb assumed; fitted values)\n')
     n_need = len(m.states) if kind == 'states' else len(m.observed)
@@ -2249,7 +2314,7 @@ def _predict(ip, fit, p, typ, toks):
         if t.endswith('*'):
             names += [f'{t[:-1]}{i + 1}' for i in range(n_need)]
         else:
-            names.append(t)
+            names += _newvar_range(t)
     if not names:
         raise StataError('varlist required', 100)
     if len(names) > n_need:
@@ -2287,6 +2352,7 @@ def _predict(ip, fit, p, typ, toks):
     P = (P + P.T) / 2
     x = np.zeros(nx)
     xs = np.zeros((len(prow), nx))
+    xf = np.full((len(prow), nx), np.nan)       # filtered states x(t|t)
     fv = np.zeros((len(prow), len(idx)))
     for t in range(len(prow)):
         xs[t] = x
@@ -2301,6 +2367,7 @@ def _predict(ip, fit, p, typ, toks):
             K = P @ Zo.T @ np.linalg.pinv(Fo)
             x = x + K @ (yt[ok] - Zo @ x)
             P = P - K @ Zo @ P
+        xf[t] = x
         x = s.H @ x
         P = s.H @ P @ s.H.T + Q
         P = (P + P.T) / 2
@@ -2308,7 +2375,11 @@ def _predict(ip, fit, p, typ, toks):
     for k_, nm in enumerate(names):
         vals = np.full(d.n, np.nan)
         if kind == 'states':
-            vals[prow] = xs[:, k_]
+            if sm == 'filter':
+                # Stata's smethod(filter): x(t|t); the last observation of the sample is missing
+                vals[prow[:-1]] = xf[:-1, k_]
+            else:
+                vals[prow] = xs[:, k_]
             lab = f'xb states prediction, {m.states[k_]}, onestep'
         else:
             vals[prow] = xs @ Z[k_] + mu_p[k_]
@@ -2316,7 +2387,9 @@ def _predict(ip, fit, p, typ, toks):
         d.add_var(nm, vals, (typ or 'float') if k_ == 0 else 'float', label=lab)
     rm = p.opts.get('rmse')
     if rm and kind != 'states':
-        rnames = rm.split()
+        rnames = [x for t in rm.split() for x in (_newvar_range(t) if not t.endswith('*') else [t])]
+        if len(rnames) == 1 and rnames[0].endswith('*'):
+            rnames = rnames * len(idx)
         for k_, nm in enumerate(rnames[:len(idx)]):
             if nm.endswith('*'):
                 nm = f'{nm[:-1]}{k_ + 1}'

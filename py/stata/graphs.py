@@ -696,6 +696,14 @@ def _line(o, idx, default_lw=1.4):
     return col, lw, ls
 
 
+def label_from_plot_i(o):
+    for raw in o.all('legend'):
+        mm = re.search(r'label\(\s*\d+\s+"([^"]*)"', raw)
+        if mm:
+            return mm.group(1)
+    return None
+
+
 def _draw_plot(ip, fig, ptxt, idx):
     ax = fig.ax
     d = ip.data
@@ -717,6 +725,34 @@ def _draw_plot(ip, fig, ptxt, idx):
     o = p.opts
     if typ == 'function':
         return _draw_function(ip, fig, p, idx)
+    if typ == 'scatteri':
+        # scatteri y1 x1 [(clock)] ["label"] y2 x2 ...: immediate points
+        toks = re.findall(r'"[^"]*"|\(\s*\d+\s*\)|[^\s"()]+', p.body)
+        pts, labs = [], []
+        nums = []
+        for t in toks:
+            if t.startswith('"'):
+                if pts:
+                    labs[-1] = t[1:-1]
+                continue
+            if t.startswith('('):
+                continue
+            nums.append(float(E.eval_expr(t, E.Ctx(ip))) if not re.match(r'^[-+.\deE]+$', t) else float(t))
+            if len(nums) == 2:
+                pts.append((nums[0], nums[1]))
+                labs.append(None)
+                nums = []
+        if pts:
+            c, sym, filled, size = _marker(o, idx)
+            ys_ = [q[0] for q in pts]
+            xs_ = [q[1] for q in pts]
+            h = ax.scatter(xs_, ys_, s=size, marker=sym or 'o', facecolors=c if filled else 'none',
+                           edgecolors=c, linewidths=0.8, zorder=3)
+            for (yy, xx), lb in zip(pts, labs):
+                if lb:
+                    ax.annotate(lb, (xx, yy), fontsize=7.5, xytext=(4, 2), textcoords='offset points')
+            fig.legend_items.append((h, label_from_plot_i(o) or ''))
+        return idx + 1
     vars_ = d.expand_varlist(split_top(p.body))
     mask = ip.mark(p)
     if getattr(fig, 'extra_mask', None) is not None:

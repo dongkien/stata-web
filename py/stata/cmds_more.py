@@ -43,7 +43,8 @@ def cmd_levelsof(ip, cmd, rest, by):
     if d.isstr(v):
         lv = sorted(set(x for x in col[m] if x != '' or p.opts.has('missing')))
         clean = p.opts.has('clean')
-        items = [x if clean and ' ' not in x else '`"%s"\'' % x for x in lv]
+        # Stata: clean drops the compound quotes even for values with spaces
+        items = [x if clean else '`"%s"\'' % x for x in lv]
     else:
         x = col[m].astype(float)
         if not p.opts.has('missing'):
@@ -527,3 +528,90 @@ def cmd_xtline(ip, cmd, rest, by):
         COMMANDS['twoway'](ip, 'twoway', '%s, legend(order(%s)) %s' % (plots, leg, other), by)
     else:
         COMMANDS['twoway'](ip, 'twoway', 'line %s %s%s, sort by(%s) %s' % (' '.join(ys), tv, cond, pv, other), by)
+
+
+# ====================================================================== checksum
+_CKSUM_TAB = None
+
+
+def _posix_cksum(data):
+    """CRC of POSIX cksum (Stata's checksum uses the same algorithm)."""
+    global _CKSUM_TAB
+    if _CKSUM_TAB is None:
+        tab = []
+        for i in range(256):
+            c = i << 24
+            for _ in range(8):
+                c = ((c << 1) ^ 0x04C11DB7) if c & 0x80000000 else (c << 1)
+            tab.append(c & 0xFFFFFFFF)
+        _CKSUM_TAB = tab
+    tab = _CKSUM_TAB
+    crc = 0
+    for b in data:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ tab[((crc >> 24) ^ b) & 0xFF]
+    n = len(data)
+    while n:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ tab[((crc >> 24) ^ (n & 0xFF)) & 0xFF]
+        n >>= 8
+    return (~crc) & 0xFFFFFFFF
+
+
+@command('checksum')
+def cmd_checksum(ip, cmd, rest, by):
+    p = parse_command(rest)
+    from .syntax import unquote
+    fn = unquote(p.body.strip())
+    path = ip.path(fn, must_exist=True)
+    with open(path, 'rb') as f:
+        data = f.read()
+    ck = _posix_cksum(data)
+    if p.opts.has('save') or p.opts.has('saving'):
+        out = p.opts.get('saving') or (path + '.sum')
+        out = ip.path(unquote(out.split(',')[0].strip()))
+        with open(out, 'w') as f:
+            f.write('1 %d %d\n' % (len(data), ck))
+    ip.set_r(scalars={'version': 1, 'filelen': len(data), 'checksum': ck})
+    if not ip.quiet:
+        ip.txt('Checksum for %s = %d, size = %d\n' % (fn, ck, len(data)))
+
+
+# ====================================================================== timer
+@command('timer')
+def cmd_timer(ip, cmd, rest, by):
+    """timer on|off|clear|list [#] (wall-clock seconds, as Stata's timer)."""
+    import time as _time
+    toks = rest.split()
+    sub = toks[0] if toks else 'list'
+    nums = [int(t) for t in toks[1:]] if len(toks) > 1 else None
+    T = ip.__dict__.setdefault('_timers', {})      # k -> [total, count, started_at or None]
+    if sub == 'clear':
+        for k in (nums or list(T.keys())):
+            T.pop(k, None)
+        return
+    if sub in ('on', 'off'):
+        if not nums or len(nums) != 1 or not 1 <= nums[0] <= 100:
+            raise StataError('timer number must be between 1 and 100', 198)
+        k = nums[0]
+        e = T.setdefault(k, [0.0, 0, None])
+        if sub == 'on':
+            if e[2] is None:
+                e[2] = _time.perf_counter()
+        else:
+            if e[2] is not None:
+                e[0] += _time.perf_counter() - e[2]
+                e[1] += 1
+                e[2] = None
+        return
+    if sub == 'list':
+        sc = {}
+        for k in sorted(nums or list(T.keys())):
+            if k not in T:
+                continue
+            tot, cnt, _ = T[k]
+            sc['t%d' % k] = round(tot, 3)
+            sc['nt%d' % k] = cnt
+            if not ip.quiet:
+                ip.txt('%4d: %9.2f / %8d = %12.4f\n' % (k, tot, cnt, tot / cnt if cnt else 0.0))
+        ip.set_r(scalars=sc)
+        return
+    raise StataError('invalid timer subcommand', 198)
