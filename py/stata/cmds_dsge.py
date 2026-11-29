@@ -1200,10 +1200,12 @@ class _StataOptimize:
             self.H = V
         else:
             if self.reset < 10:
+                if self.show:
+                    self.ip.txt('BFGS stepping has contracted, resetting BFGS Hessian\n')
                 self.H = np.eye(k)
                 self.reset += 1
             else:
-                raise StataError('flat region encountered', 430)
+                raise StataError('cannot compute an improvement -- flat region encountered', 430)
         self.oldparams = self.params.copy()
         self.oldgrad = self.gradient.copy()
 
