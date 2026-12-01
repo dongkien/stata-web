@@ -373,6 +373,16 @@ def _split_matrix_ops(s, ops):
 
 def _matrix_expr(ip, s):
     s = s.strip()
+    # row/column shorthand without parentheses: matrix A = 1,2,3  /  matrix A = 1,2 \ 3,4
+    depth = 0
+    for ch in s:
+        if ch in '([':
+            depth += 1
+        elif ch in ')]':
+            depth -= 1
+        elif ch in ',\\' and depth == 0:
+            s = '(' + s + ')'
+            break
     # A + B, A - B (elementwise), then A * B (matrix product, or scalar scaling)
     for ops in ('+-', '*'):
         parts = _split_matrix_ops(s, ops)
@@ -401,6 +411,9 @@ def _matrix_expr(ip, s):
         c = int(ip.eval_scalar(m.group(2)))
         v = ip.eval_scalar(m.group(3))
         return E.Matrix(np.full((r, c), float(v)))
+    m = re.match(r'^I\(\s*(.+?)\s*\)$', s)
+    if m:
+        return E.Matrix(np.eye(int(ip.eval_scalar(m.group(1)))))
     m = re.match(r'^(e|r)\((\w+)\)$', s)
     if m:
         v = ip.get_return(m.group(1), m.group(2))
@@ -1074,6 +1087,7 @@ HELP = {
     'Hàm ngày tháng': 'date(), mdy(), year(), month(), day(), dow(), doy(), week(), quarter(), mofd(), qofd(), dofm(), dofq(), monthly(), quarterly(), tq(), tm(), td(), định dạng %td %tm %tq %ty',
     'Hàm khác': 'substr(), strpos(), subinstr(), strtrim(), word(), regexm(), regexr(), regexs(), normal(), invnormal(), ttail(), chi2tail(), Ftail(), Fden(), binomial(), poisson(), cond(), inlist(), inrange()',
     'Biến rời rạc': 'poisson [, irr exposure() offset()], nbreg, ppmlhdfe (gravity, absorb()), tobit [, ll() ul()], ologit, oprobit, mlogit [, baseoutcome() rrr]',
+    'DCE (lựa chọn rời rạc)': 'thiết kế phiếu: genfact, dcreate (Fedorov cải biên, bmat() vmat() asc() fixedalt()), blockdes, evaldes; ước lượng: clogit [, group() or vce()], predict pc1/pu0/xb/stdp, cmset, cmclogit [, casevars() basealternative() noconstant] (asclogit), wtp (delta, fieller, krinsky), mixlogit [, rand() id() group() ln() corr nrep() burn()], mixlcov, mixlbeta, mixlpred, lclogit2, lclogitml2, lclogitpr2, lclogitcov2, lclogitwtp2; dữ liệu mẫu traindata.dta (Huber và Train)',
     'IV': 'ivregress 2sls/liml/gmm [, first wmatrix() igmm], ivreg2, estat firststage/endogenous/overid, weakivtest',
     'Chuỗi thời gian': 'tsset, L./D./F./S. và L(1/4)., tq() tm() td(), estat dwatson/bgodfrey/durbinalt/archlm, newey, prais [, corc twostep], rolling, dfuller, pperron, dfgls, kpss, corrgram, ac, pac, wntestq, tsfilter hp/bk/cf/bw, tssmooth ma/exponential, arima, arch/garch, var, varsoc, vargranger, varlmar, varstable, varnorm, irf create/table/graph, fcast compute/graph, vecrank, vec',
     'DSGE': 'dsge (tuyến tính), dsgenl (phi tuyến) [, solve from() constraint()], constraint, estat steady/stable/policy/transition/covariance, irf create/table/graph, bayes: dsge, bayes: dsgenl, bayes: regress, tùy chọn của bayes: prior() mcmcsize() burnin() thinning(), rseed() initial() block() saving(), clevel() hpd dots igammaprior() normalprior() adaptation(), bayesstats summary/ess/ic, bayesgraph diagnostics/trace/histogram/kdensity/ac/cusum, bayestest interval, Bayes: Metropolis-Hastings thích nghi như bayesmh, kết quả Bayes chỉ gần Stata (bộ sinh số ngẫu nhiên khác)',

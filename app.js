@@ -168,6 +168,7 @@ document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => show
 // so a teacher can copy the link and send it to the class)
 const EX_GROUPS = [
   ['KTL_', 'Kinh tế lượng nền tảng (dữ liệu Wooldridge)'],
+  ['DCE_', 'Thí nghiệm lựa chọn rời rạc (DCE)'],
   ['QLY802_','QLY802 Đánh giá tác động chính sách (TS)'],
   ['DAS604_', 'DAS604 Suy diễn nhân quả (ThS)'],
   ['KTEE213_', 'KTEE213 Đánh giá tác động (ĐH): đề bài lab'],

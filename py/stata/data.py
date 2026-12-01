@@ -457,6 +457,33 @@ def _read_chars(path):
     return out
 
 
+def _fix_varnames(path, names):
+    """pandas' to_stata renames variables that are Mata reserved words (local -> _local); Stata
+    itself accepts them. Put the intended names back into the <varnames> block (format 118)."""
+    try:
+        with open(path, 'rb') as fh:
+            raw = bytearray(fh.read())
+        a = raw.find(b'<varnames>')
+        b = raw.find(b'</varnames>')
+        if a < 0 or b < 0:
+            return
+        a += len(b'<varnames>')
+        w = (b - a) // max(len(names), 1)
+        if w * len(names) != b - a or w < 33:
+            return
+        changed = False
+        for i, nm in enumerate(names):
+            ent = bytes(raw[a + i * w:a + (i + 1) * w]).split(b'\0', 1)[0].decode('utf-8', 'replace')
+            if ent != nm and len(nm.encode()) < w:
+                raw[a + i * w:a + (i + 1) * w] = nm.encode().ljust(w, b'\0')
+                changed = True
+        if changed:
+            with open(path, 'wb') as fh:
+                fh.write(bytes(raw))
+    except OSError:
+        pass
+
+
 def write_dta(d, path):
     import pandas as pd
     cols = {}
@@ -493,6 +520,7 @@ def write_dta(d, path):
     except TypeError:
         df.to_stata(path, write_index=False, version=118,
                     variable_labels={k: v[:80] for k, v in d.varlab.items() if k in d.cols})
+    _fix_varnames(path, d.vars)
     try:
         _write_sortlist(path, [d.vars.index(v) + 1 for v in d.sortedby if v in d.vars])
     except Exception:  # noqa: BLE001

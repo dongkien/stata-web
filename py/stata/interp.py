@@ -1499,4 +1499,4 @@ def canon_coef(name):
 
 
 def load_commands():
-    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag, cmds_tsreg, cmds_tsuni, cmds_var, cmds_arima, cmds_dsge, cmds_bayes, funcs_extra, cmds_basicstats, cmds_datamgmt  # noqa: F401
+    from . import cmds_core, cmds_data, cmds_stats, estim, causal, causal2, tables, graphs, cmds_more, cmds_ext, models, cmds_ml, cmds_did, cmds_scm, cmds_table, cmds_prog, cmds_qreg, cmds_stats2, cmds_diag, cmds_tsreg, cmds_tsuni, cmds_var, cmds_arima, cmds_dsge, cmds_bayes, funcs_extra, cmds_basicstats, cmds_datamgmt, cmds_dce, cmds_mixl, cmds_lclogit  # noqa: F401

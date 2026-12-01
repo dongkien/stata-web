@@ -508,6 +508,8 @@ def cmd_predict(ip, cmd, rest, by):
     ip._predict_arg = p.opts.get(kind) if kind else None
     if kind is None and ip.est.get('cmd') == 'regress':
         ip.txt('(option xb assumed; fitted values)\n')
+    elif kind is None and ip.est.get('predict_default_note'):
+        ip.txt(ip.est['predict_default_note'] + '\n')
     vals = fn(ip, kind, None)
     mask = ip.mark(p)
     vals = np.where(mask, vals, np.nan)

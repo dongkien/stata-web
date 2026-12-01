@@ -75,6 +75,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
     <li><b>Kinh tế lượng nền tảng:</b> hồi quy, chẩn đoán phần dư, kiểm định phương sai sai số thay đổi và dạng hàm, kiểm định phi tuyến, so sánh mô hình, hồi quy phân vị, logit/probit và hiệu ứng biên, dữ liệu bảng, biến công cụ, mô phỏng Monte Carlo và bootstrap. Khoảng 60 bộ dữ liệu của giáo trình Wooldridge có sẵn trên trang.</li>
     <li><b>Kinh tế lượng chuỗi thời gian:</b> kiểm định tự tương quan, Newey-West, Prais-Winsten, nghiệm đơn vị, correlogram, ARIMA, ARCH/GARCH, VAR với nhân quả Granger và hàm phản ứng xung, đồng liên kết và VEC.</li>
     <li><b>Mô hình DSGE:</b> dsge và dsgenl, tìm trạng thái dừng, kiểm Blanchard-Kahn, ma trận chính sách, hàm phản ứng xung, ước lượng tham số trên dữ liệu.</li>
+    <li><b>Thí nghiệm lựa chọn rời rạc (DCE):</b> thiết kế phiếu hiệu quả D (genfact, dcreate, blockdes, evaldes), logit có điều kiện (clogit, cmclogit), mức sẵn lòng chi trả (wtp), logit hỗn hợp (mixlogit) và mô hình lớp ẩn (lclogit2). Có sẵn dữ liệu traindata của Huber và Train.</li>
     <li><b>Đánh giá tác động và suy diễn nhân quả:</b> RCT, IV, DID (kể cả DID nhiều mốc với csdid, did_imputation, bacondecomp), PSM, RDD, kiểm soát tổng hợp (SCM), phân tích độ vững.</li>
     <li><b>Học liệu các học phần:</b> do-file của QLY802 (tiến sĩ), DAS604 (thạc sĩ), đề bài lab KTEE213 (đại học) và sách "Đo thế giới".</li>
   </ul>
@@ -124,6 +125,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
   <li><code>bcuse tên</code>: khoảng 60 bộ dữ liệu của giáo trình Wooldridge, ví dụ <code>wage1</code>, <code>wage2</code>, <code>mroz</code>, <code>hprice1</code>, <code>crime4</code>, <code>wagepan</code>, <code>jtrain</code>, <code>phillips</code>, <code>intdef</code>, <code>card</code>, <code>kielmc</code>.</li>
   <li><code>sysuse auto</code>, <code>sysuse lifeexp</code>, <code>webuse nlswork</code>: dữ liệu mẫu quen thuộc của Stata.</li>
   <li>Dữ liệu chuỗi thời gian của Stata: <code>use wpi1</code>, <code>lutkepohl2</code>, <code>balance2</code>, <code>air2</code>, <code>friedman2</code>, <code>rdinc</code>. Tệp nào đã khai báo <code>tsset</code> sẵn thì trang tự nhận, như Stata.</li>
+  <li><code>use traindata</code>: dữ liệu DCE chọn nhà cung cấp điện (Huber và Train 2001), 100 người, 12 tình huống lựa chọn mỗi người.</li>
   <li>Dữ liệu của các học phần và sách, gọi bằng <code>use</code> như trong do-file mẫu.</li>
 </ul>
 <p><b>Dữ liệu của bạn</b> (.dta, .csv, .xlsx):</p>
