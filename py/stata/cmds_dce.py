@@ -815,7 +815,7 @@ def cmd_wtp(ip, cmd, rest, by):
         Vm = V[np.ix_(idx, idx)]
         L = np.linalg.cholesky(Vm)
         # Mata: invnormal(uniform(cols(b), reps)) with Stata's mt64 stream after `set seed`
-        Z = sps.norm.ppf(_stata_uniform(seed, len(idx) * reps).reshape(len(idx), reps))
+        Z = sps.norm.ppf(ip.rng.uniform01(len(idx) * reps).reshape(len(idx), reps))
         FI = (bm[:, None] + L @ Z).T
         FI = -FI[:, 1:] / FI[:, [0]]
         W[0] = -bm[1:] / bm[0]
@@ -1011,7 +1011,7 @@ def cmd_dcreate(ip, cmd, rest, by):
         if asc:
             D = np.concatenate([D, np.broadcast_to(ASC, (m, nobs, len(asc)))], axis=2)
         return D
-    rnd = np.floor(ntot * _stata_uniform(seed, nfree)).astype(int)
+    rnd = np.floor(ntot * ip.rng.uniform01(nfree)).astype(int)
     DES = CAND[rnd].copy()
     rows = rnd.copy()
     deff = float(_deff_batch(full(DES[None]), Bd, nalt, ncoef)[0])
@@ -1138,12 +1138,10 @@ def cmd_blockdes(ip, cmd, rest, by):
     maxpsum = 0.0
     # bysort choice_set (alt): replace rnd = sum((_n==1)*runiform()); one draw per observation in
     # sorted order, the first of each set kept, stored in a float variable
-    from .cmds_lclogit import _MT64
-    mt = _MT64(seed)
     srt = np.lexsort((np.asarray(d.cols['alt'], float), cs))
     first = np.r_[True, cs[srt][1:] != cs[srt][:-1]]
     for _ in range(neval):
-        ua = mt.runiform(d.n)
+        ua = ip.rng.uniform01(d.n)
         u = ua[first].astype(np.float32)
         rank = np.argsort(np.argsort(u))            # 0..nset-1
         blk_set = (rank * nblock) // nset + 1
@@ -1169,12 +1167,6 @@ def cmd_blockdes(ip, cmd, rest, by):
             maxpsum = psum
     d.add_var(newv, best, 'float')
     ip.set_r(scalars={'psum': maxpsum})
-
-
-def _stata_uniform(seed, n):
-    """First n runiform() draws after `set seed seed` (Stata's mt64 generator)."""
-    from .cmds_lclogit import _MT64
-    return _MT64(seed).runiform(n)
 
 
 def _stdp(ip, est):

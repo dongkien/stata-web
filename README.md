@@ -127,6 +127,20 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
     "gaps not allowed" khi mẫu có khoảng trống như Stata (trước đây vẫn ước lượng); bảng kết quả của `merge` với
     `nogenerate`; `ereturn list` cắt macro dài như Stata; `matrix list` với tên cột có ngoặc.
   - Do-file minh họa `KTL_bayes_dsge`.
+- Đợt lab DSGE Ch.15-19 (29/11/2026): `bayes` nhiều chuỗi (`nchains()`, `init#()`, `initall()`), `bayesstats grubin`,
+  `bayesstats summary, sepchains`; `irf` ghi tệp .irf đọc lại được bằng `use`; `estimates table` theo `est_table.ado`;
+  lệnh mới `checksum`, `tsappend`, `timer`, `twoway scatteri`; `import delimited`, `save`, `merge`, `collapse` lưu kiểu
+  và định dạng biến như Stata; lệnh vọng lại và `display` ngắt dòng theo `set linesize`.
+- Đợt thực nghiệm lựa chọn rời rạc (DCE, 1/12/2026): thiết kế phiếu `genfact`, `dcreate`, `blockdes`, `evaldes`;
+  `clogit` (theo `clogit.ado`), `cmset`, `cmclogit`/`asclogit`; `wtp` (delta, Fieller, Krinsky-Robb); `mixlogit`,
+  `mixlcov`, `mixlbeta`, `mixlpred` (dãy Halton như `mixlogit.ado`); `lclogit2`, `lclogitml2`, `lclogitpr2`,
+  `lclogitcov2`, `lclogitwtp2`. Do-file minh họa `DCE_thuc_hanh` với dữ liệu `traindata.dta`.
+- Đợt bộ sinh số ngẫu nhiên (2/12/2026): mọi lần rút số dùng chung một dòng mt64 như Stata (`py/stata/srng.py`).
+  Sau cùng một `set seed`, `runiform()`, `runiformint()`, `rexponential()`, `rlogistic()`, `rweibull()`, `rcauchy()`,
+  `rlaplace()`, `rbinomial()` (khi n·min(p, 1-p) không quá 15), `rnbinomial()`, hàm Mata `runiform()`, cùng các lần rút
+  của `bootstrap`, `bsample`, `sample`, `splitsample` khớp Stata 19 từng bit. `rnormal()`, `rgamma()`, `rpoisson()`,
+  `rt()`, `rchi2()`, `rbeta()` lấy số từ mt64 bằng phép nghịch đảo hàm phân phối nên đúng phân phối, tái lập được
+  với `set seed`, nhưng khác số của Stata (Stata dùng thuật toán riêng chưa công bố).
 - Nguồn dữ liệu mẫu bổ sung: `evaluation.dta` (HISP, Gertler và cộng sự, *Impact Evaluation in Practice*, World Bank);
   `card.csv` (Card 1995) và `kielmc.csv` (Kiel và McClain 1995) qua bộ dữ liệu của Wooldridge;
   `senate.csv` (Cattaneo, Frandsen và Titiunik 2015); `luong.dta`, `luongmei.dta` là dữ liệu tổng hợp của sách;
@@ -145,9 +159,11 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - Chưa có phần lớn lệnh panel mở rộng (`xtabond`, `xtlogit`, `xtgls`...); chuỗi thời gian chưa có `svar`, `egarch`,
   `tarch`, `tssmooth hwinters`.
 - `list` nhiều biến vượt độ rộng màn hình chưa chuyển sang dạng khối như Stata; `codebook` in khác bố cục Stata 19.
-- Bộ sinh số ngẫu nhiên khác Stata: dữ liệu mô phỏng bằng `rnormal`/`runiform` cho kết quả gần nhưng không trùng từng chữ số.
-- Bayes (`bayes:`): chỉ có `dsge`, `dsgenl`, `regress`, một chuỗi (`nchains()` khác 1 chưa có), chưa có Gibbs, `bayespredict`,
-  `bayesirf`, `bayesstats grubin/ppvalues`, `bayestest model`; kết quả chỉ gần Stata trong sai số Monte Carlo (tỷ lệ chấp nhận
+- Số ngẫu nhiên: bộ sinh mt64 trùng Stata, nhưng `rnormal()`, `rgamma()`, `rpoisson()`, `rt()`, `rchi2()`, `rbeta()` và
+  `rbinomial()` với n·p lớn cho số khác Stata, nên mô phỏng có các hàm này (và mọi lần rút số sau chúng) chỉ gần Stata;
+  `version` nhỏ hơn 14 (bộ sinh kiss32) chưa được hỗ trợ.
+- Bayes (`bayes:`): chỉ có `dsge`, `dsgenl`, `regress`, chưa có Gibbs, `bayespredict`,
+  `bayesirf`, `bayesstats ppvalues`, `bayestest model`; kết quả chỉ gần Stata trong sai số Monte Carlo (tỷ lệ chấp nhận
   và ESS cùng cỡ nhưng không trùng); `bayes: dsgenl` chậm trên trình duyệt vì phải tìm trạng thái dừng ở mỗi lần lặp.
 - `teffects psmatch`: sai số chuẩn theo Abadie–Imbens (2006), chưa hiệu chỉnh cho propensity score ước lượng (AI 2016).
 - `kmatch`: băng thông theo quy tắc pair-matching, sai số chuẩn coi trọng số là cố định.

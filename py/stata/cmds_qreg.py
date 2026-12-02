@@ -353,7 +353,8 @@ def _bootstrap(ip, y, X, qs, reps, combine):
         tries += 1
         if tries > 20 * reps + 100:
             raise StataError('insufficient observations to compute bootstrap standard errors', 2000)
-        idx = ip.rng.integers(0, n, n)
+        from .srng import stata_bsample_index
+        idx = stata_bsample_index(ip.rng, n)
         cnt = np.bincount(idx, minlength=n).astype(float)
         keep = cnt > 0
         Xb, yb, wb = X[keep], y[keep], cnt[keep]

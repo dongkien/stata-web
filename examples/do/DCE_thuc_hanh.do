@@ -22,9 +22,8 @@ list in 1/6
 count
 
 * Hệ số tiên nghiệm: giá tuyến tính, các thuộc tính còn lại mã hóa giả.
-* Lưu ý: dcreate xuất phát từ một thiết kế ngẫu nhiên. Bộ sinh số ngẫu nhiên
-* của Stata Web khác Stata nên thiết kế cụ thể (và D-efficiency) có thể khác
-* bản chạy trên Stata, dù thuật toán Fedorov cải biên và công thức như nhau.
+* dcreate xuất phát từ một thiết kế ngẫu nhiên; Stata Web dùng cùng
+* bộ sinh số mt64 với Stata nên seed(2026) cho đúng thiết kế như trên Stata.
 matrix b = (-0.3, -0.2, -0.4, 0.5, 0.4)
 dcreate gia i.hopdong i.diaphuong i.noitieng, nalt(2) nset(12) bmat(b) seed(2026)
 list choice_set alt gia hopdong diaphuong noitieng in 1/6, sepby(choice_set)
@@ -73,7 +72,6 @@ nlcom (wtp_contract: -_b[contract]/_b[price]) (wtp_local: -_b[local]/_b[price]) 
       (wtp_wknown: -_b[wknown]/_b[price])
 
 * Lệnh wtp của Hole: phương pháp delta, Fieller và Krinsky-Robb
-* (Krinsky-Robb dùng số ngẫu nhiên nên khoảng tin cậy hơi khác bản Stata)
 wtp price contract local wknown tod seasonal
 wtp price contract local wknown tod seasonal, fieller
 wtp price contract local wknown, krinsky reps(1000) seed(123)

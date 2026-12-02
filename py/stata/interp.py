@@ -256,8 +256,10 @@ class Interp:
         self.quiet = 0
         self.noisy = 0
         self.preserved = []
-        self.rng = np.random.default_rng(123456789)
+        from .srng import StataRNG
+        self.rng = StataRNG(123456789)      # Stata's mt64, one stream for every random draw
         self.seed = 123456789
+        self._rand_plan = None
         self.linesize = 80
         self.graphs = {}
         self.graph_order = []
@@ -624,49 +626,32 @@ class Interp:
 
     # ---------------- random numbers
     def rand(self, f, args, n):
-        size = n
+        """Random-variate functions. Like Stata, draws are made only for the observations that
+        generate/replace actually fill (if/in), in data order; with several random calls in one
+        expression the draws alternate call by call within each observation (see _rand_plan)."""
+        from .srng import RAND_FUNCS
+        if f not in RAND_FUNCS:
+            raise StataError(f'unknown function {f}()', 133)
         g = self.rng
         a = [float(x) if not isinstance(x, np.ndarray) else x for x in args]
-        if f in ('runiform', 'uniform'):
-            if len(a) == 2:
-                r = g.uniform(a[0], a[1], size)
-            else:
-                r = g.random(size)
-        elif f == 'runiformint':
-            r = g.integers(int(a[0]), int(a[1]) + 1, size).astype(float)
-        elif f == 'rnormal':
-            m = a[0] if len(a) > 0 else 0.0
-            s = a[1] if len(a) > 1 else 1.0
-            r = g.normal(m, s, size)
-        elif f == 'rbinomial':
-            nn = np.asarray(a[0])
-            p = np.asarray(a[1], dtype=float)
-            p = np.clip(np.nan_to_num(p, nan=0.0), 0, 1)
-            r = g.binomial(nn.astype(int), p, size).astype(float)
-        elif f == 'rchi2':
-            r = g.chisquare(a[0], size)
-        elif f == 'rpoisson':
-            r = g.poisson(a[0], size).astype(float)
-        elif f == 'rexponential':
-            r = g.exponential(a[0], size)
-        elif f == 'rt':
-            r = g.standard_t(a[0], size)
-        elif f == 'rlogistic':
-            m = a[0] if a else 0.0
-            s = a[1] if len(a) > 1 else 1.0
-            r = g.logistic(m, s, size)
-        elif f == 'rgamma':
-            r = g.gamma(a[0], a[1] if len(a) > 1 else 1.0, size)
-        elif f == 'rbeta':
-            r = g.beta(a[0], a[1], size)
-        elif f == 'rnbinomial':
-            # Stata: number of failures before the n-th success, success probability p
-            r = g.negative_binomial(a[0], np.clip(np.asarray(a[1], dtype=float), 1e-12, 1), size).astype(float)
-        else:
-            raise StataError(f'unknown function {f}()', 133)
-        if size is None:
-            return float(r)
-        return np.asarray(r, dtype=float)
+        if n is None:
+            return float(g.variates(f, a, 1)[0])
+        plan = self._rand_plan
+        if plan is None or len(plan['mask']) != n:
+            return np.asarray(g.variates(f, a, n), dtype=float)
+        sel = plan['sel']
+        m = len(sel)
+        asel = [x[sel] if isinstance(x, np.ndarray) and x.shape == (n,) else x for x in a]
+        out = np.full(n, np.nan)
+        if plan['U'] is not None:
+            j = plan['next']
+            plan['next'] += 1
+            K = plan['K']
+            if j < K:
+                out[sel] = g.transform(f, asel, plan['U'][j::K][:m])
+                return out
+        out[sel] = g.variates(f, asel, m)
+        return out
 
     # ---------------- time series operators
     def ts_op(self, ctx, op, k, var):

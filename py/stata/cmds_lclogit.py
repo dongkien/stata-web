@@ -22,46 +22,6 @@ from .interp import command, COMMANDS
 from .syntax import parse_command, split_top
 
 
-# ====================================================================== Stata runiform() (mt64)
-class _MT64:
-    """MT19937-64, seeded as Stata's `set seed #` (init_genrand64); runiform() = genrand64_real3."""
-    _A = 0xB5026F5AA96619E9
-    _M = (1 << 64) - 1
-
-    def __init__(self, seed):
-        M = self._M
-        mt = [0] * 312
-        mt[0] = int(seed) & M
-        for i in range(1, 312):
-            mt[i] = (6364136223846793005 * (mt[i - 1] ^ (mt[i - 1] >> 62)) + i) & M
-        self.mt, self.mti = mt, 312
-
-    def _twist(self):
-        mt, A = self.mt, self._A
-        UM, LM = 0xFFFFFFFF80000000, 0x7FFFFFFF
-        for i in range(312):
-            x = (mt[i] & UM) | (mt[(i + 1) % 312] & LM)
-            xA = x >> 1
-            if x & 1:
-                xA ^= A
-            mt[i] = mt[(i + 156) % 312] ^ xA
-        self.mti = 0
-
-    def u64(self):
-        if self.mti >= 312:
-            self._twist()
-        x = self.mt[self.mti]
-        self.mti += 1
-        x ^= (x >> 29) & 0x5555555555555555
-        x ^= (x << 17) & 0x71D67FFFEDA60000
-        x ^= (x << 37) & 0xFFF7EEE000000000
-        x ^= x >> 43
-        return x & self._M
-
-    def runiform(self, n):
-        return np.array([((self.u64() >> 12) + 0.5) * 2.0 ** -52 for _ in range(n)])
-
-
 # ====================================================================== helpers
 def _reldif(a, b):
     return abs(a - b) / (abs(b) + 1)
@@ -483,7 +443,15 @@ def _random_split(ip, s, D):
     d = ip.data
     idx = d.cols[s['id']].astype(float)
     codes, nid = _groupcodes(idx)
-    u = _MT64(_seed_value(ip, s)).runiform(nid)
+    # lclogit2.ado: set seed `seed' (default c(seed), the current state), one runiform() per id,
+    # then set seed back to the saved state: the stream does not advance
+    st = ip.rng.getstate()
+    try:
+        if s['seed']:
+            ip.rng.seed(int(float(s['seed'])))
+        u = ip.rng.uniform01(nid)
+    finally:
+        ip.rng.setstate(st)
     # codes of the estimation persons in the full-data id order
     allu = np.unique(idx[~np.isnan(idx)])
     pid_vals = idx[D.rows[D.ps]]

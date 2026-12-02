@@ -122,7 +122,7 @@ def _sumstats(x, w, wt, detail):
 
 def _print_detail(ip, d, v, x, r):
     lab = d.varlab.get(v, v)
-    ip.txt('\n' + lab.center(61).rstrip() + '\n')
+    ip.txt('\n' + (' ' * max(0, (61 - len(lab)) // 2) + lab).rstrip() + '\n')
     ip.txt('-' * 61 + '\n')
     srt = np.sort(x)
     sm = list(srt[:4]) + [np.nan] * 4
@@ -133,25 +133,25 @@ def _print_detail(ip, d, v, x, r):
     ip.res(f' 5%  {G(r.get("p5")):>11}  {G(sm[1]):>13}\n')
     ip.res(f'10%  {G(r.get("p10")):>11}  {G(sm[2]):>13}')
     ip.txt(f'       Obs        ')
-    ip.res(f'{comma_int(r["N"]):>11}\n')
+    ip.res(f'{comma_int(r["N"]):>12}\n')
     ip.res(f'25%  {G(r.get("p25")):>11}  {G(sm[3]):>13}')
     ip.txt(f'       Sum of wgt.')
-    ip.res(f'{comma_int(r["sum_w"]):>11}\n\n')
+    ip.res(f'{comma_int(r["sum_w"]):>12}\n\n')
     ip.res(f'50%  {G(r.get("p50")):>11}  {"":>13}')
     ip.txt('       Mean       ')
-    ip.res(f'{G(r["mean"]):>11}\n')
+    ip.res(f'{G(r["mean"]):>12}\n')
     ip.txt(f'{"Largest":>31}       Std. dev.  ')
-    ip.res(f'{G(r["sd"]):>11}\n')
+    ip.res(f'{G(r["sd"]):>12}\n')
     ip.res(f'75%  {G(r.get("p75")):>11}  {G(lg[3]):>13}\n')
     ip.res(f'90%  {G(r.get("p90")):>11}  {G(lg[2]):>13}')
     ip.txt('       Variance   ')
-    ip.res(f'{G(r["Var"]):>11}\n')
+    ip.res(f'{G(r["Var"]):>12}\n')
     ip.res(f'95%  {G(r.get("p95")):>11}  {G(lg[1]):>13}')
     ip.txt('       Skewness   ')
-    ip.res(f'{G(r["skewness"]):>11}\n')
+    ip.res(f'{G(r["skewness"]):>12}\n')
     ip.res(f'99%  {G(r.get("p99")):>11}  {G(lg[0]):>13}')
     ip.txt('       Kurtosis   ')
-    ip.res(f'{G(r["kurtosis"]):>11}\n')
+    ip.res(f'{G(r["kurtosis"]):>12}\n')
 
 
 # ------------------------------------------------------------------ tabulate

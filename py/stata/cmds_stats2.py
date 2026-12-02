@@ -1624,7 +1624,7 @@ def cmd_drawnorm(ip, cmd, rest, by):
     if p.opts.has('seed'):
         sd_ = p.opts.get('seed')
         ip.seed = int(float(sd_))
-        ip.rng = np.random.default_rng(ip.seed)
+        ip.rng.seed(ip.seed)
     cov = p.opts.get('cov')
     corr = p.opts.get('corr')
     if cov and corr:

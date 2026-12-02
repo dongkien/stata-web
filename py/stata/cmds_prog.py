@@ -897,12 +897,16 @@ def cmd_bootstrap(ip, cmd, rest, by, inner=None):
         ug, inv = np.unique(keys, return_inverse=True)
         members = [np.flatnonzero(inv == g) for g in range(len(ug))]
         G = len(ug)
+        from .srng import stata_bsample_index
         for _ in range(reps):
-            pick = ip.rng.integers(0, G, G)
+            # bsample, cluster(): int(uniform()*G+1) per cluster (clusters in sorted order), then G
+            # more uniforms that only order ties
+            pick = stata_bsample_index(ip.rng, G)
             draws.append(np.concatenate([members[g] for g in pick]))
     else:
+        from .srng import stata_bsample_index
         for _ in range(reps):
-            draws.append(ip.rng.integers(0, n, n))
+            draws.append(stata_bsample_index(ip.rng, n))
     R, marks = _rep_loop(ip, base, inner, pairs, draws)
     if not p.opts.has('nodots', 4):
         ip.txt('\n' + _dots(f'Bootstrap replications ({comma_int(reps)})', marks))

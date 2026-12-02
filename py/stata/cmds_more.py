@@ -214,15 +214,47 @@ def cmd_ci(ip, cmd, rest, by):
 def cmd_sample(ip, cmd, rest, by):
     p = parse_command(rest)
     d = ip.data
+    import math
     k = float(p.body.split()[0])
+    count = p.opts.has('count')
+    if (not count and k >= 100) or (count and k >= d.n):
+        return
     m = ip.mark(p)
     idx = np.where(m)[0]
-    keep_n = int(k) if p.opts.has('count') else int(round(len(idx) * k / 100))
-    chosen = ip.rng.permutation(idx)[:keep_n]
-    keep = ~m
-    keep[chosen] = True
-    dropped = int((~keep).sum())
-    d.keep_obs(keep)
+    if not len(idx):
+        return
+    keep_n = int(k) if count else int(len(idx) * k / 100 + 0.5)
+    # sample.ado: k uniforms (double) for every observation; sort tokeep (0 = eligible, . = not),
+    # then the uniforms; keep the first N eligible. The data stay in that order.
+    dd = math.log(-math.log1p(-1e-4))
+    dd = math.ceil((2 * math.log(max(keep_n, 1)) - dd) / math.log(2) - 1)
+    kk = max(2, math.ceil(dd / 52))
+    U = [ip.rng.uniform01(d.n) for _ in range(kk)]
+    byv = d.expand_varlist((p.opts.get('by') or '').split()) if p.opts.get('by') else list(by or [])
+    keys = [np.where(m, 0.0, np.inf)] + U
+    bk = []
+    if byv:
+        bk = [np.where(np.isnan(d.cols[v].astype(float)), np.inf, d.cols[v].astype(float)) if not d.isstr(v)
+              else np.unique(d.cols[v].astype(str), return_inverse=True)[1].astype(float) for v in byv]
+        keys = bk + keys
+    order = np.lexsort(tuple(reversed(keys)))
+    elig = m[order]
+    if byv:
+        gk = np.column_stack([b[order] for b in bk])
+        newg = np.r_[True, np.any(gk[1:] != gk[:-1], axis=1)]
+        gid = np.cumsum(newg) - 1
+        keep_s = ~elig.copy()
+        for g in np.unique(gid):
+            ii = np.flatnonzero((gid == g) & elig)
+            ng = int(k) if count else int(len(ii) * k / 100 + 0.5)
+            keep_s[ii[:ng]] = True
+    else:
+        keep_s = ~elig.copy()
+        keep_s[np.flatnonzero(elig)[:keep_n]] = True
+    d.reorder(order)
+    dropped = int((~keep_s).sum())
+    d.keep_obs(keep_s)
+    d.sortedby = []
     ip.txt('(%s observation%s deleted)\n' % (comma_int(dropped), '' if dropped == 1 else 's'))
 
 

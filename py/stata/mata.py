@@ -2082,13 +2082,21 @@ def f_runiform(ip, a):
     r, c = _rng_dims(a, 'runiform()')
     lo = _real_scalar(a[2]) if len(a) > 2 else 0.0
     hi = _real_scalar(a[3]) if len(a) > 3 else 1.0
-    u = ip.rng.random((r, c)) * (hi - lo) + lo
+    u = ip.rng.uniform01(r * c).reshape(r, c) * (hi - lo) + lo   # filled row by row, as Mata
     return _norm(u)
+
+
+def f_runiformint(ip, a):
+    _count_args(a, 4, 4, 'runiformint()')
+    r, c = _rng_dims(a, 'runiformint()')
+    lo, hi = _real_scalar(a[2]), _real_scalar(a[3])
+    return _norm(ip.rng.runiformint(lo, hi, r * c).reshape(r, c))
 
 
 def f_rseed(ip, a):
     if a:
-        ip.rng = np.random.default_rng(_int(a[0], 'rseed()'))
+        ip.seed = _int(a[0], 'rseed()')
+        ip.rng.seed(ip.seed)
         return None
     return 0.0
 
@@ -2307,7 +2315,7 @@ BUILTINS = {
     'cholesky': f_cholesky, 'cholinv': f_cholinv, 'lusolve': f_lusolve, 'qrsolve': f_lusolve,
     'cholsolve': f_lusolve,
     'eigenvalues': f_eigenvalues, 'symeigenvalues': f_symeigenvalues,
-    'rnormal': f_rnormal, 'runiform': f_runiform, 'rseed': f_rseed,
+    'rnormal': f_rnormal, 'runiform': f_runiform, 'runiformint': f_runiformint, 'rseed': f_rseed,
     'diag': f_diag, 'diagonal': f_diagonal,
     'printf': f_printf, 'sprintf': f_sprintf, 'display': f_display, 'displayas': f_displayas,
     'strofreal': f_strofreal, 'strlen': f_strlen, 'ustrlen': f_strlen,

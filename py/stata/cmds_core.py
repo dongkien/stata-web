@@ -589,7 +589,7 @@ def cmd_set(ip, cmd, rest, by):
             ip.seed = int(float(v))
         except ValueError:
             ip.seed = abs(hash(v)) % (2 ** 31)
-        ip.rng = np.random.default_rng(ip.seed)
+        ip.rng.seed(ip.seed)
     elif k == 'linesize':
         ip.linesize = int(v)
         ip.linesize_set = True

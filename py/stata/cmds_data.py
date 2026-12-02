@@ -54,8 +54,8 @@ def cmd_generate(ip, cmd, rest, by):
     if name in d.cols:
         raise StataError(f'variable {name} already defined', 110)
     byc = _by_ctx(ip, by)
-    val = E.eval_expr(exp, E.Ctx(ip, d, byc))
     mask = ip.mark(p, d, byc)
+    val = _eval_with_draws(ip, exp, E.Ctx(ip, d, byc), mask)
     is_s = isinstance(val, str) or (isinstance(val, np.ndarray) and val.dtype == object)
     if typ and typ.startswith('str') and not is_s:
         raise StataError('type mismatch', 109)
@@ -80,6 +80,20 @@ def cmd_generate(ip, cmd, rest, by):
         d.vallab[name] = lblname
     if nmiss:
         ip.txt(f'({comma_int(nmiss)} missing value{"s" if nmiss != 1 else ""} generated)\n')
+
+
+def _eval_with_draws(ip, exp, ctx, mask):
+    """Evaluate a generate/replace expression; random functions draw only for the observations in
+    mask, in data order (and alternate between calls within an observation), as Stata does."""
+    from .srng import rand_plan
+    plan = rand_plan(ip, exp, np.asarray(mask, bool)) if ctx.data is not None and ctx.data.n else None
+    if plan is None:
+        return E.eval_expr(exp, ctx)
+    ip._rand_plan = plan
+    try:
+        return E.eval_expr(exp, ctx)
+    finally:
+        ip._rand_plan = None
 
 
 def _self_lag(exp, name):
@@ -110,13 +124,25 @@ def _replace_sequential(ip, d, name, exp, mask, byc, K):
     w.ts = d.ts
     w.vars = list(d.vars)
     out = col.copy()
+    from .srng import RAND_FUNCS
+    has_rand = any(re.search(r'\b' + f + r'\s*\(', exp) for f in RAND_FUNCS)
     for i in np.flatnonzero(mask):
         lo = max(0, i - K, int(start[i]) if byc is not None else 0)
         w.cols = {v: (col if v == name else d.cols[v])[lo:i + 1] for v in d.vars}
         w.n = i + 1 - lo
         sl = slice(lo, i + 1)
         ctx = E.Ctx(ip, w, (gid[sl], np.asarray(start[sl]) - lo, size[sl], pos[sl]))
-        v = E.evaluate(node, ctx)
+        if has_rand:
+            # one observation at a time: each random call draws once, in order, as in Stata
+            wm = np.zeros(w.n, bool)
+            wm[-1] = True
+            ip._rand_plan = {'mask': wm, 'sel': np.array([w.n - 1]), 'K': 0, 'next': 0, 'U': None}
+            try:
+                v = E.evaluate(node, ctx)
+            finally:
+                ip._rand_plan = None
+        else:
+            v = E.evaluate(node, ctx)
         if isinstance(v, np.ndarray):
             v = v[-1] if v.size else np.nan
         if isinstance(v, str):
@@ -142,9 +168,8 @@ def cmd_replace(ip, cmd, rest, by):
         mask = ip.mark(p, d, byc)
         val = _replace_sequential(ip, d, name, m.group(2).strip(), mask, byc, K)
     else:
-        # value before the if condition: keeps the order of random draws of earlier versions
-        val = E.eval_expr(m.group(2).strip(), E.Ctx(ip, d, byc))
         mask = ip.mark(p, d, byc)
+        val = _eval_with_draws(ip, m.group(2).strip(), E.Ctx(ip, d, byc), mask)
     old = d.cols[name]
     if d.isstr(name):
         if not (isinstance(val, str) or (isinstance(val, np.ndarray) and val.dtype == object)):
