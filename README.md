@@ -141,6 +141,12 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
   của `bootstrap`, `bsample`, `sample`, `splitsample` khớp Stata 19 từng bit. `rnormal()`, `rgamma()`, `rpoisson()`,
   `rt()`, `rchi2()`, `rbeta()` lấy số từ mt64 bằng phép nghịch đảo hàm phân phối nên đúng phân phối, tái lập được
   với `set seed`, nhưng khác số của Stata (Stata dùng thuật toán riêng chưa công bố).
+- Sửa `synth`/`synth2` (2/12/2026): trên trang và trên máy nay dùng chung một bộ giải trọng số W (tập tích cực chính xác,
+  thêm ridge rất nhỏ để nghiệm duy nhất), nên hai nơi cho cùng kết quả; trước đây trang dùng bộ giải khác nên trọng số
+  lệch bản máy (California: Montana 0,213 so với 0,202). Phép dò V bằng Nelder-Mead dừng khi lâu không còn cải thiện
+  thay vì chạy tới trần vòng lặp: do-file `scm_california` trên trình duyệt từ khoảng 6 phút còn khoảng 1,5 phút.
+  Đối chiếu Stata MP 19: `synth` với V cố định (Đà Nẵng) khớp trọng số và RMSPE tới chữ số hiển thị; `synth2, nested allopt`
+  (California) RMSE 1,7553 so với 1,7552, trọng số lệch không quá 0,003.
 - Nguồn dữ liệu mẫu bổ sung: `evaluation.dta` (HISP, Gertler và cộng sự, *Impact Evaluation in Practice*, World Bank);
   `card.csv` (Card 1995) và `kielmc.csv` (Kiel và McClain 1995) qua bộ dữ liệu của Wooldridge;
   `senate.csv` (Cattaneo, Frandsen và Titiunik 2015); `luong.dta`, `luongmei.dta` là dữ liệu tổng hợp của sách;
@@ -168,7 +174,10 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - `teffects psmatch`: sai số chuẩn theo Abadie–Imbens (2006), chưa hiệu chỉnh cho propensity score ước lượng (AI 2016).
 - `kmatch`: băng thông theo quy tắc pair-matching, sai số chuẩn coi trọng số là cố định.
 - `ppmlhdfe`: chưa hỗ trợ `d()`/`predict`; `margins` chưa hỗ trợ sau poisson, nbreg, tobit, ologit, mlogit.
-- `synth2`: tối ưu hóa V bằng Nelder–Mead; trọng số có thể lệch nhẹ so với Stata.
+- `synth2`: tối ưu hóa V bằng Nelder–Mead (Stata dùng `ml` với nr/dfp/bfgs), nên với `nested` không có `allopt` hoặc
+  khi nhiều tổ hợp V cho độ khớp gần như nhau, V và trọng số có thể lệch Stata vài phần trăm (California, `nested`:
+  RMSE 1,7553 so với 1,7760 của Stata). Kiểm định placebo dùng một lần dò V rút gọn cho mỗi đơn vị; đơn vị có pre-MSPE
+  sát ngưỡng `cut()` có thể được giữ hoặc loại khác Stata (California: bang số 8 có tỷ lệ 2,097 so với ngưỡng 2).
 
 ## Phát triển
 - Engine: `py/stata/` (thông dịch do-file, quản lý dữ liệu, ước lượng, đồ thị). `py/rdpkg/`: phần tính toán của gói rdrobust/rddensity (GPL-3.0, Calonico, Cattaneo, Farrell, Titiunik; Cattaneo, Jansson, Ma).

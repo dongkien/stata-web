@@ -24,17 +24,31 @@ def _num(s, default=None):
 
 
 # ================================================================ synth (core)
-# scipy nnls with a penalty row (validated against Stata) in Python; in the browser (Pyodide, scipy 1.14)
-# nnls is a slow pure-Python routine that often fails on this problem, so the exact active-set solver is used
-USE_NNLS = sys.platform != 'emscripten'
+# W given V: min ||A w - b||^2 + ridge ||w||^2 on the simplex, solved by an exact active-set method in
+# Python and in the browser alike, so both give the same weights. Without the tiny ridge the problem is
+# often degenerate (fewer predictors than donors), the minimiser is not unique and which vertex a solver
+# returns depends on its path and on rounding; the nested V search then lands on different local optima
+# in Python and in Pyodide. With the ridge the minimiser is unique, close to the central solution that
+# Stata's interior-point solver (synth's ipop plugin) returns, and a warm start cannot change it.
+# The V search uses RIDGE; the reported W at the chosen V uses FINAL_RIDGE (nearly exact). Checked against
+# Stata MP 19: synth with fixed V (scm_danang_smart) gives Stata's weights and RMSPE to every digit shown;
+# synth2 ..., nested allopt on Proposition 99 gives RMSE 1.7553 against Stata's 1.7552, unit weights
+# within 0.003.
+RIDGE = 1e-6
+FINAL_RIDGE = 1e-10   # the reported W at the chosen V: nearly the exact minimiser, still unique
 
 
-def _simplex_active(A, b, maxiter=None):
+def _simplex_active(A, b, maxiter=None, warm=None, ridge=0.0):
     """Active-set solver for min ||A w - b||^2 s.t. w >= 0, sum(w) = 1, with the equality handled
-    exactly (no penalty row). Same algorithm in the browser and in Python, about 1 ms per call.
-    Returns None if it does not converge."""
+    exactly (no penalty row). Same algorithm in the browser and in Python.
+    `warm` is a one-element list holding the active set of the previous call (the nested V search
+    calls this thousands of times with nearby V, so the old support is usually optimal already and
+    the solve takes one linear system instead of one per donor added). The optimum does not depend
+    on the start. Returns None if it does not converge."""
     m, n = A.shape
     G = A.T @ A
+    if ridge:
+        G[np.diag_indices(n)] += ridge * max(float(np.trace(G)) / n, 1e-300)
     c = A.T @ b
     tol = 1e-11 * max(1.0, float(np.abs(G).max()))
 
@@ -53,10 +67,17 @@ def _simplex_active(A, b, maxiter=None):
         z = np.zeros(n)
         z[idx] = sol[:k]
         return z
-    res = np.sum((A - b[:, None]) ** 2, axis=0)
-    x = np.zeros(n)
-    x[int(np.argmin(res))] = 1.0          # start at the best single donor
-    P = x > 0
+    x = None
+    if warm is not None and warm[0] is not None and len(warm[0]) == n:
+        P = warm[0].copy()
+        z = solve_eq(P)
+        if np.all(z[P] > 0):
+            x = z
+    if x is None:
+        res = np.sum((A - b[:, None]) ** 2, axis=0)
+        x = np.zeros(n)
+        x[int(np.argmin(res))] = 1.0          # start at the best single donor
+        P = x > 0
     it, itmax = 0, maxiter or 20 * n + 100
     while True:
         it += 1
@@ -83,29 +104,18 @@ def _simplex_active(A, b, maxiter=None):
             P = P & (x > 1e-14)
             x[~P] = 0.0
             x = x / x.sum()
+    if warm is not None:
+        warm[0] = P.copy()
     return x
 
 
-def _simplex_ls(A, b, Vd=None):
-    """min ||A w - b||^2_V  s.t. w >= 0, sum w = 1."""
+def _simplex_ls(A, b, Vd=None, warm=None, ridge=RIDGE):
+    """min ||A w - b||^2_V + ridge * mean(diag A'VA) * ||w||^2  s.t. w >= 0, sum w = 1."""
     if Vd is not None:
         s = np.sqrt(Vd)
         A = A * s[:, None]
         b = b * s
-    w = None
-    if USE_NNLS:
-        from scipy.optimize import nnls
-        scale = max(1.0, float(np.abs(A).max()))
-        lam = 1e4 * scale
-        try:
-            # a modest iteration cap: native scipy converges in a few dozen steps; the Pyodide build either
-            # converges as fast or never, and then the exact active-set solver below takes over
-            w, _ = nnls(np.vstack([A, lam * np.ones((1, A.shape[1]))]), np.concatenate([b, [lam]]),
-                        maxiter=10 * A.shape[1] + 50)
-        except RuntimeError:
-            w = None
-    if w is None:
-        w = _simplex_active(A, b)
+    w = _simplex_active(A, b, warm=warm, ridge=ridge)
     if w is None:
         w = _simplex_slsqp(A, b)
     s_ = w.sum()
@@ -115,7 +125,7 @@ def _simplex_ls(A, b, Vd=None):
 
 
 def _simplex_slsqp(A, b):
-    """min ||A w - b||^2 s.t. w >= 0, sum w = 1 (SLSQP), used when nnls fails."""
+    """min ||A w - b||^2 s.t. w >= 0, sum w = 1 (SLSQP), used if the active-set solver does not converge."""
     J = A.shape[1]
     G = A.T @ A
     g = A.T @ b
@@ -137,8 +147,13 @@ def synth_fit(Y, X1, X0, Z1, Z0, nested=True, allopt=False, fast=False):
     sd[sd == 0] = 1
     X1n, X0n = X1 / sd, X0 / sd[:, None]
 
+    warm = [None]
+
     def W_of(v):
-        return _simplex_ls(X0n, X1n, v)
+        return _simplex_ls(X0n, X1n, v, warm)
+
+    def W_final(v):
+        return _simplex_ls(X0n, X1n, v, None, ridge=FINAL_RIDGE)
 
     def loss_v(theta):
         v = np.exp(theta - theta.max())
@@ -166,11 +181,28 @@ def synth_fit(Y, X1, X0, Z1, Z0, nested=True, allopt=False, fast=False):
         theta = starts[-1]
         v = np.exp(theta - theta.max())
         v /= v.sum()
-        return W_of(v), v, loss_v(theta)
+        return W_final(v), v, loss_v(theta)
     if fast:
         starts = starts[-1:]
+    # Nelder-Mead on log V stalls on the kinks of the loss (where a donor enters or leaves the support,
+    # or a V weight goes to zero) and then runs to maxiter without improving: stop once the best loss
+    # has not improved for `patience` evaluations. The best point is kept, so the result is unchanged.
+    patience = (150 if fast else 400) * k
+    track = {}
+
+    def loss_tracked(theta):
+        f = loss_v(theta)
+        track['n'] += 1
+        if not f >= track['best'] - 1e-10 * (1.0 + abs(f)):
+            track['best'], track['at'] = f, track['n']
+        return f
+
+    def stop_if_stalled(*_):
+        if track['n'] - track['at'] > patience:
+            raise StopIteration
     for st in starts:
-        r = spo.minimize(loss_v, st, method='Nelder-Mead',
+        track.update(n=0, at=0, best=np.inf)
+        r = spo.minimize(loss_tracked, st, method='Nelder-Mead', callback=stop_if_stalled,
                          options={'maxiter': (300 if fast else 1500) * k, 'xatol': 1e-5 if fast else 1e-6,
                                   'fatol': 1e-8 if fast else 1e-10, 'adaptive': True})
         if fast:
@@ -185,7 +217,7 @@ def synth_fit(Y, X1, X0, Z1, Z0, nested=True, allopt=False, fast=False):
     theta = best.x
     v = np.exp(theta - theta.max())
     v /= v.sum()
-    return W_of(v), v, float(best.fun)
+    return W_final(v), v, float(best.fun)
 
 
 def _synth_spec(ip, d, p, unitvar, timevar, trperiod, units, times):
@@ -768,7 +800,7 @@ def _sdid_weights(Y, N0, T0, N1, T1):
     A_aug = np.vstack([Ac, zeta_o * math.sqrt(T0) * np.eye(N0)])
     b_aug = np.concatenate([btc, np.zeros(N0)])
     from .causal2 import _simplex_ls as sls
-    omega = sls(A_aug, b_aug)
+    omega = sls(A_aug, b_aug, ridge=0.0)      # already strictly convex (zeta penalty)
     # time weights: rows = controls; columns = pre periods; target = post mean
     B = Yc_pre                        # (N0, T0)
     bl = Yc_post.mean(axis=1)         # (N0,)
@@ -776,7 +808,7 @@ def _sdid_weights(Y, N0, T0, N1, T1):
     blc = bl - bl.mean()
     B_aug = np.vstack([Bc, zeta_l * math.sqrt(N0) * np.eye(T0)])
     l_aug = np.concatenate([blc, np.zeros(T0)])
-    lam = sls(B_aug, l_aug)
+    lam = sls(B_aug, l_aug, ridge=0.0)
     tr = Yt_post.mean() - float(Yt_pre.mean(axis=0) @ lam)
     co = float(omega @ (Yc_post.mean(axis=1) - Yc_pre @ lam))
     tau = tr - co

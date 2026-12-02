@@ -180,7 +180,7 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
   <li>Khoảng 5 triệu quan sát vẫn chạy được. Từ khoảng 15 triệu quan sát trở lên, trình duyệt hết bộ nhớ: trang báo lỗi chứ không treo.</li>
   <li>Bootstrap, jackknife, simulate lặp lại cả lệnh nhiều lần, nên chọn số lần lặp vừa phải (vài trăm) khi thực hành.</li>
   <li><code>bayes: dsge</code> giải lại mô hình ở mỗi lần lặp MCMC: lab Chương 10 sách DSGE (15.000 lần lặp, 31 quan sát) mất khoảng 9 giây; do-file <code>KTL_bayes_dsge</code> khoảng 20 giây. <code>bayes: dsgenl</code> chậm hơn nhiều vì phải tìm trạng thái dừng ở mỗi lần lặp; khi thực hành nên giảm <code>mcmcsize()</code>.</li>
-  <li>Kiểm soát tổng hợp (<code>synth</code>, <code>synth2</code>) với nhiều đơn vị đối chứng và kiểm định giả dược rất nặng trên trình duyệt: ví dụ California với 38 bang đối chứng mất khoảng 15 phút, trong khi do-file 20 đơn vị chỉ mất chưa tới 10 giây.</li>
+  <li>Kiểm soát tổng hợp (<code>synth</code>, <code>synth2</code>) với nhiều đơn vị đối chứng và kiểm định giả dược rất nặng trên trình duyệt: ví dụ do-file California với 38 bang đối chứng (ước lượng chính, placebo theo đơn vị, theo thời gian và bỏ từng đơn vị) mất khoảng 1,5 phút, trong khi do-file 20 đơn vị chỉ mất vài giây.</li>
 </ul>
 
 <h3 id="khac-stata">2.9. Những điểm khác Stata</h3>
