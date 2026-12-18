@@ -11,7 +11,7 @@
 Mô phỏng Stata chạy hoàn toàn trong trình duyệt (Python/Pyodide), phục vụ giảng dạy các phương pháp suy diễn nhân quả: RCT, IV, DID (TWFE, didregress, csdid, sdid), PSM (psmatch2, teffects, kmatch), RDD (rdrobust, rdplot, rddensity), SCM (synth2).
 Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit/oprobit, mlogit và các lệnh dữ liệu decode, split, tsfill, fillin, contract, winsor2.
 
-**Dùng ngay:** bản gốc https://buiducthinh4869.github.io/stata-web/ · bản phát triển tiếp https://dongkien.github.io/stata-web/
+**Dùng ngay:** bản gốc https://buiducthinh4869.github.io/stata-web/ · bản phát triển tiếp https://stata.econ.plus/
 
 ## Bổ sung trong bản phát triển tiếp (27/11/2026)
 - Do-file học phần QLY802 (Đánh giá tác động chính sách, TS): `QLY802_buoi1`, `buoi5` (DID, event study), `buoi6` (RDD),
@@ -36,7 +36,7 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
   - Lệnh mới `sensemakr` (Cinelli và Hazlett 2020: R2yd.x, RV_q, RV_qa); `ivregress ..., first`.
   - Sửa `xtreg, re`: sai số chuẩn nay dùng phương sai phần dư của hồi quy GLS như Stata (trước lệch khoảng 1%).
   - Danh sách do-file mẫu nhóm theo học phần; link `?ex=<tên>` mở thẳng một do-file
-    (ví dụ `https://dongkien.github.io/stata-web/?ex=KTEE213_Lab1_RCT`).
+    (ví dụ `https://stata.econ.plus/?ex=KTEE213_Lab1_RCT`).
   - Dữ liệu mẫu chỉ tải khi do-file cần tới, không tải hết khi mở trang.
 - Đợt nền tảng kinh tế lượng (28/11/2026), mỗi lệnh đối chiếu với Stata MP 19:
   - Lập trình và mô phỏng: `program define ... end` (rclass, eclass), `args`, `syntax`, `marksample`, `markout`,
