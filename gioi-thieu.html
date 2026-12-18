@@ -13,7 +13,6 @@
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.65 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; }
 .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
 header.top { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
-.logo { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 7px; background: var(--accent); color: #fff; font-weight: 700; }
 .top a.back { margin-left: auto; }
 a { color: var(--accent); }
 h1 { font-size: 1.7rem; margin: 0; }
@@ -36,7 +35,6 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 <body>
 <div class="wrap">
 <header class="top">
-  <span class="logo">S</span>
   <h1>Stata Web</h1>
   <a class="back" href="./">Mở Stata Web</a>
 </header>
@@ -204,6 +202,8 @@ qreg lwage educ exper tenure, quantile(.9)</pre>
 <pre>Bùi Đức Thịnh (2026). Stata Web: mô phỏng Stata trong trình duyệt
 cho giảng dạy suy diễn nhân quả. https://github.com/buiducthinh4869/stata-web</pre>
 <p>Bản phát triển tiếp: <a href="https://github.com/dongkien/stata-web" target="_blank" rel="noopener">github.com/dongkien/stata-web</a>. Các phần tính toán của gói rdrobust và rddensity theo giấy phép GPL-3.0 (Calonico, Cattaneo, Farrell, Titiunik; Cattaneo, Jansson, Ma). Dữ liệu Wooldridge lấy từ kho dữ liệu của sách <i>Introductory Econometrics</i>; dữ liệu auto, lifeexp, nlswork là dữ liệu mẫu của StataCorp; tất cả chỉ dùng cho học tập.</p>
+<p>Stata® là nhãn hiệu đã đăng ký của StataCorp LLC. Trang này là dự án giảng dạy độc lập, không liên kết với StataCorp và không được StataCorp bảo trợ.</p>
+<p class="muted" lang="en">Stata® is a registered trademark of StataCorp LLC. This is an independent educational project, not affiliated with or endorsed by StataCorp.</p>
 <p class="muted">Dự án dùng để giảng dạy và hỗ trợ người học của TS. Đỗ Ngọc Kiên, Trưởng khoa Kinh tế liên ngành, Trường Kinh tế và Quản lý công, Trường Đại học Ngoại thương. Không phục vụ mục đích thương mại.</p>
 </div>
 </body>

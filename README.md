@@ -183,3 +183,9 @@ Ngoài ra có các mô hình phi tuyến poisson, nbreg, ppmlhdfe, tobit, ologit
 - Engine: `py/stata/` (thông dịch do-file, quản lý dữ liệu, ước lượng, đồ thị). `py/rdpkg/`: phần tính toán của gói rdrobust/rddensity (GPL-3.0, Calonico, Cattaneo, Farrell, Titiunik; Cattaneo, Jansson, Ma).
 - Chạy thử một do-file trên máy: `python3 tests/run_do.py examples/do/RDD_sample_dofile.do /tmp/work`
 - Sau khi sửa engine: `python3 tools_build.py` để tạo lại `py.zip`.
+
+## Nhãn hiệu
+
+Stata® là nhãn hiệu đã đăng ký của StataCorp LLC. Trang này là dự án giảng dạy độc lập, không liên kết với StataCorp và không được StataCorp bảo trợ.
+
+Stata® is a registered trademark of StataCorp LLC. This is an independent educational project, not affiliated with or endorsed by StataCorp.

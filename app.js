@@ -94,11 +94,13 @@ function onMsg(ev) {
       setStatus('Sẵn sàng');
       $('#exSel').length = 1;
       fillExamples(m.examples);
-      append('txt', '  ___  ____  ____  ____  ____ (R)\n /__    /   ____/   /   ____/   Stata Web: mô phỏng Stata trong trình duyệt\n___/   /   /___/   /   /___/    cho giảng dạy kinh tế lượng và suy diễn nhân quả\n\n');
+      append('txt', 'Stata Web: mô phỏng Stata trong trình duyệt\ncho giảng dạy kinh tế lượng và suy diễn nhân quả\n\n');
       append('txt', 'Ý tưởng và bản gốc: Bùi Đức Thịnh (github.com/buiducthinh4869/stata-web).\n' +
         'Dự án dùng để giảng dạy và hỗ trợ người học của TS. Đỗ Ngọc Kiên,\n' +
         'Trưởng khoa Kinh tế liên ngành, Trường Kinh tế và Quản lý công,\n' +
-        'Trường Đại học Ngoại thương. Không phục vụ mục đích thương mại.\n\n');
+        'Trường Đại học Ngoại thương. Không phục vụ mục đích thương mại.\n\n' +
+        'Stata® là nhãn hiệu đã đăng ký của StataCorp LLC.\n' +
+        'Trang này độc lập, không liên kết với StataCorp và không được StataCorp bảo trợ.\n\n');
       append('txt', 'Gõ lệnh vào ô Command, dùng menu phía trên hoặc mở một do-file mẫu.\nGõ  help  để xem danh sách lệnh.\n\n');
       break;
     case 'out': append(m.style, m.text); break;

@@ -12,7 +12,7 @@ button.danger { color: var(--err); }
 .topbar { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; background: #fff; border-bottom: 1px solid var(--line); gap: 12px; flex-wrap: wrap; }
 .brand { font-weight: 650; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .brand .sub { font-weight: 400; color: var(--muted); font-size: 12px; }
-.logo { background: var(--accent); color: #fff; width: 26px; height: 26px; border-radius: 6px; display: inline-grid; place-items: center; font-weight: 700; }
+.legal { padding: 4px 14px 6px; color: var(--muted); font-size: 11px; text-align: center; }
 .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .help { color: var(--accent); }
 .layout { flex: 1; display: grid; grid-template-columns: 230px 1fr 280px; gap: 8px; padding: 8px; min-height: 0; }

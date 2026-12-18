@@ -20,3 +20,9 @@ Khi dùng trang hoặc mã nguồn trong giảng dạy, bài viết hay sản ph
 
 > Bùi Đức Thịnh (2026). *Stata Web: mô phỏng Stata trong trình duyệt cho giảng dạy suy diễn nhân quả*.
 > https://github.com/buiducthinh4869/stata-web
+
+## Nhãn hiệu
+
+Stata® là nhãn hiệu đã đăng ký của StataCorp LLC. Trang này là dự án giảng dạy độc lập, không liên kết với StataCorp và không được StataCorp bảo trợ.
+
+Stata® is a registered trademark of StataCorp LLC. This is an independent educational project, not affiliated with or endorsed by StataCorp.
