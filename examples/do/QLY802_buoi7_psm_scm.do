@@ -37,9 +37,9 @@ set more off
 
 * (Chạy 1 lần)
 * ssc install psmatch2,    replace
-* ssc install pstest,      replace
+* (pstest đi kèm psmatch2, không cần cài riêng)
 * ssc install synth,       replace
-* ssc install synth_runner, replace
+* net install synth_runner, from(https://raw.githubusercontent.com/bquistorff/synth_runner/master/) replace
 * ssc install estout,      replace
 
 *===============================================================================
@@ -91,7 +91,7 @@ graph export plot2_balance_psm.png, replace width(1600)
 *--- Bước 6: HTE theo size_category ---*
 forvalues k = 1/3 {
     display _newline "*** HTE: size_category = `k' ***"
-    capture teffects psmatch (lnY) (D age sales_pre i.sector export_pre ngoai_ngu tax_paid) ///
+    capture noisily teffects psmatch (lnY) (D age sales_pre i.sector export_pre ngoai_ngu tax_paid) ///
         if size_category == `k', atet nneighbor(1)
 }
 

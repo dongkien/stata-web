@@ -44,7 +44,9 @@ set more off
 * (Chạy 1 lần) Cài package nếu chưa có
 * ssc install ivreg2,     replace
 * ssc install ranktest,   replace
+* ssc install avar,       replace
 * ssc install weakivtest, replace
+* ssc install weakiv,     replace
 * ssc install estout,     replace
 * ssc install coefplot,   replace
 
@@ -249,11 +251,11 @@ estimates store M5_IV
 *-------------------------------------------------------------------------------
 * Olea-Pflueger effective F (cần ssc install weakivtest)
 weakivtest
-* So sánh với critical value 23.1 (5% maximum relative bias)
+* So sánh với critical value 23.1 (thiên lệch tối đa 10%, mức ý nghĩa 5%, một biến công cụ)
 
 * Anderson-Rubin CI
 ivreg2 lnY (D = Z) size_pre age i.sector i.region, robust
-* Hoặc: rivtest, ci(ar) — nếu đã cài rivtest
+* Trên Stata thật: chạy tiếp lệnh weakiv để có khoảng tin cậy Anderson-Rubin (Stata Web chưa có lệnh này)
 
 *-------------------------------------------------------------------------------
 * 8. SO SÁNH OLS vs IV — bảng tổng hợp console
@@ -437,8 +439,9 @@ restore
 *     }
 *
 * (b) Đặc điểm compliers (Abadie 2003 kappa-weighted means):
-*     gen kappa = 1 - (D * (1-Z)) / (1 - mean(Z)) - ((1-D) * Z) / mean(Z)
-*     summarize size_pre [aweight=kappa]   // compliers' mean of size_pre
+*     summarize Z
+*     gen kappa = 1 - (D * (1-Z)) / (1 - r(mean)) - ((1-D) * Z) / r(mean)
+*     summarize size_pre [iweight=kappa]   // compliers' mean of size_pre (iweight vì kappa có giá trị âm)
 *
 * (c) Placebo test: hồi quy outcome không liên quan (tuổi DN) theo Z
 *     reg age Z, vce(robust)  // kỳ vọng coefficient ~0
@@ -453,7 +456,7 @@ restore
 *      (i) OLS naive + OLS có kiểm soát
 *      (ii) First stage F-statistic (Staiger-Stock và Olea-Pflueger)
 *      (iii) Reduced form
-*      (iv) 2SLS với weak-IV CI (Anderson-Rubin hoặc rivtest)
+*      (iv) 2SLS với weak-IV CI (Anderson-Rubin, lệnh weakiv)
 *      (v) Diễn giải LATE ≠ ATE và đặc điểm của compliers
 *   3. Tham khảo: Angrist & Pischke (2009) Mostly Harmless Econometrics, Ch. 4.
 *===============================================================================

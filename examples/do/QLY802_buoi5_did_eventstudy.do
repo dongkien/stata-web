@@ -37,6 +37,7 @@ clear all
 set more off
 
 * (Chạy 1 lần) Cài packages — bỏ comment khi cần
+* ssc install require,            replace
 * ssc install reghdfe,            replace
 * ssc install ftools,              replace
 * ssc install coefplot,            replace
@@ -44,6 +45,7 @@ set more off
 * ssc install csdid,               replace
 * ssc install drdid,               replace
 * ssc install did_imputation,      replace
+* ssc install avar,                replace
 * ssc install eventstudyinteract,  replace
 
 * SỬA cd cho phù hợp máy của bạn
@@ -228,8 +230,12 @@ esttab M1_DiD2x2 M2_TWFE M3_ES M4_CSDID M5_BJS using table_buoi5.rtf, replace //
 *===============================================================================
 * 13. ROBUSTNESS — Sensitivity analysis à la Roth-Rambachan (HonestDiD)
 *===============================================================================
-* HonestDiD chưa có Stata wrapper hoàn chỉnh — tham khảo bản R hoặc Python.
-* Trong Stata, có thể dùng pre-trends F-test sau event study:
+* HonestDiD đã có bản Stata (chạy trên Stata thật), cài 1 lần:
+* net install honestdid, from(https://raw.githubusercontent.com/mcaceresb/stata-honestdid/main) replace
+* Sau event study ở mục 5 (2 hệ số trước, 6 hệ số sau, theo thứ tự trong e(b)):
+*     estimates restore M3_ES
+*     honestdid, pre(1/2) post(3/8) mvec(0(0.5)2)
+* Pre-trends F-test sau event study:
 estimates restore M3_ES
 test es_lead_3 es_lead_2
 display "Pre-trends F-test: nếu p > 0.10 → không bác bỏ parallel trends (cẩn trọng power)."
@@ -241,8 +247,9 @@ display "Pre-trends F-test: nếu p > 0.10 → không bác bỏ parallel trends 
 *     reghdfe ln_emp c.D##c.pop_density pop_density, absorb(province_id year) vce(cluster province_id)
 *
 * (b) Sun-Abraham 2021 với eventstudyinteract:
+*     gen never = (g_treat == 0)
 *     eventstudyinteract ln_emp es_lead_3-es_lag_5, ///
-*         cohort(g_clean) control_cohort(g_clean_never) ///
+*         cohort(g_clean) control_cohort(never) ///
 *         absorb(province_id year) vce(cluster province_id)
 *
 * (c) Long-run dynamic test:

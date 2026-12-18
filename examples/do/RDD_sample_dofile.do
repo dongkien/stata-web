@@ -5,7 +5,8 @@ set more off
 set seed 20251206
 * Cài đặt các gói lệnh cần thiết (nếu chưa có)
 * ssc install rdrobust, replace
-* ssc install rddensity, replace
+* net install rddensity, from(https://raw.githubusercontent.com/rdpackages/rddensity/master/stata) replace
+* net install lpdensity, from(https://raw.githubusercontent.com/nppackages/lpdensity/main/stata) replace
 
 * 1.1. Tạo mẫu
 set obs 5000

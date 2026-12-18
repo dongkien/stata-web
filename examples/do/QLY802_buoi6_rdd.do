@@ -31,8 +31,8 @@ set more off
 
 * (Chạy 1 lần) Cài packages
 * ssc install rdrobust,    replace
-* ssc install rddensity,   replace
-* ssc install lpdensity,   replace
+* net install rddensity, from(https://raw.githubusercontent.com/rdpackages/rddensity/master/stata) replace
+* net install lpdensity, from(https://raw.githubusercontent.com/nppackages/lpdensity/main/stata) replace
 * ssc install coefplot,    replace
 * ssc install estout,      replace
 
